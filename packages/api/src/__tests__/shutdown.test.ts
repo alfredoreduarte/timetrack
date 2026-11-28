@@ -1,4 +1,5 @@
 import fs from "fs";
+import http from "http";
 import net from "net";
 import os from "os";
 import path from "path";
@@ -10,7 +11,9 @@ import { disconnect } from "../test/helpers";
 
 afterAll(disconnect);
 
-function fakes(over: { closeServer?: () => Promise<void>; disconnect?: () => Promise<void>; drainMs?: number } = {}) {
+function fakes(
+  over: { closeServer?: () => Promise<void>; disconnect?: () => Promise<void>; drainMs?: number; disconnectMs?: number } = {}
+) {
   const calls: string[] = [];
   const shutdown = gracefulShutdown({
     stopJobs: () => calls.push("stopJobs"),
@@ -28,6 +31,7 @@ function fakes(over: { closeServer?: () => Promise<void>; disconnect?: () => Pro
     },
     exit: (code) => calls.push(`exit ${code}`),
     drainMs: over.drainMs,
+    disconnectMs: over.disconnectMs,
   });
   return { calls, shutdown };
 }
@@ -69,6 +73,12 @@ describe("graceful shutdown", () => {
     const { calls, shutdown } = fakes({ closeServer: () => new Promise(() => undefined), drainMs: 50 });
     await shutdown("SIGTERM");
     expect(calls).toEqual(["stopJobs", "closeServer", "forceClose", "disconnect", "flushLogs", "exit 0"]);
+  });
+
+  it("doesn't wait on a disconnect that never finishes", async () => {
+    const { calls, shutdown } = fakes({ disconnect: () => new Promise(() => undefined), disconnectMs: 50 });
+    await shutdown("SIGTERM");
+    expect(calls).toEqual(["stopJobs", "closeServer", "disconnect", "flushLogs", "exit 0"]);
   });
 
   it("ignores a second signal while shutting down", async () => {
@@ -128,6 +138,39 @@ describe("the API server's shutdown", () => {
   });
 });
 
+describe("the API server's shutdown, with a request still running", () => {
+  it("closes its keep-alive connection once the response is sent", async () => {
+    // A slow request whose response keeps the connection alive.
+    const httpServer = http.createServer((_req, res) => {
+      setTimeout(() => res.end("done"), 300);
+    });
+    await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+    const { port } = httpServer.address() as net.AddressInfo;
+    const socket = net.connect(port, "127.0.0.1", () => socket.write("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n"));
+    let response = "";
+    socket.on("data", (d) => (response += d.toString()));
+    const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+    await new Promise((r) => setTimeout(r, 50)); // the request is in flight
+
+    let exitedAt = 0;
+    const started = Date.now();
+    const shutdown = serverShutdown({
+      httpServer,
+      // socket.io's close ends with closing the HTTP server it is attached to.
+      io: { close: (done) => httpServer.close(() => done?.()) },
+      stopJobs: () => undefined,
+      disconnect: async () => undefined,
+      exit: () => (exitedAt = Date.now()),
+      drainMs: 3000,
+      flushLogs: async () => undefined,
+    });
+    await shutdown("SIGTERM");
+    await closed;
+    expect(response).toMatch(/done$/); // it finished, then was closed
+    expect(exitedAt - started).toBeLessThan(1500); // not the keep-alive timeout, nor the drain time
+  });
+});
+
 describe("flushLogger", () => {
   const withLogFile = async (run: (target: winston.Logger, file: string) => Promise<void>) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tt-log-"));
@@ -157,5 +200,14 @@ describe("flushLogger", () => {
       target.info("Process terminated");
       await flushLogger(target, 3000);
       expect(fs.readFileSync(file, "utf8")).toMatch(/line 199[^]*Process terminated/);
+    }));
+
+  it("drops entries logged after it instead of throwing", () =>
+    withLogFile(async (target, file) => {
+      target.info("Process terminated");
+      await flushLogger(target, 3000);
+      expect(() => target.info("Idle sweeper paused 1 timer(s)")).not.toThrow();
+      await new Promise((r) => setTimeout(r, 50)); // nothing thrown later either
+      expect(fs.readFileSync(file, "utf8")).not.toMatch(/Idle sweeper/);
     }));
 });
