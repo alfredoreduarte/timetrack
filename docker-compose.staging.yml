@@ -67,8 +67,13 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
+    # Loopback only: the host's nginx (TLS, the client's real address) is the
+    # way in. On every interface the ports answered plain HTTP from anywhere,
+    # and a direct client could set its own req.ip with X-Forwarded-For.
+    # Both loopbacks, since the host's nginx proxies to "localhost".
     ports:
-      - "${API_PORT:-3021}:3011"
+      - "127.0.0.1:${API_PORT:-3021}:3011"
+      - "[::1]:${API_PORT:-3021}:3011"
 
   # Web UI Service (includes nginx for serving React app and proxying API)
   web:
@@ -82,8 +87,10 @@ services:
     logging: *rotated-logs
     restart: unless-stopped
     env_file: docker.staging.env
+    # Loopback only, like the API's.
     ports:
-      - "${WEB_PORT:-3020}:80"
+      - "127.0.0.1:${WEB_PORT:-3020}:80"
+      - "[::1]:${WEB_PORT:-3020}:80"
     depends_on:
       - api
     networks:
@@ -125,8 +132,10 @@ services:
     restart: unless-stopped
     environment:
       PUBLIC_URL: "/"
+    # Loopback only, like the API's.
     ports:
-      - "${LANDING_PORT:-3024}:80"
+      - "127.0.0.1:${LANDING_PORT:-3024}:80"
+      - "[::1]:${LANDING_PORT:-3024}:80"
     depends_on:
       - api
     networks:
