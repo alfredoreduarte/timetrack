@@ -42,6 +42,12 @@ export const errorHandler = (
     });
     message = validationErrors.join(", ");
   }
+  // Text Postgres can't store (a NUL in a query string or body): the
+  // request is at fault, not the server.
+  else if (err.name.startsWith("PrismaClient") && /\b22021\b|invalid byte sequence for encoding/.test(err.message)) {
+    statusCode = 400;
+    message = "The request contains characters that can't be stored";
+  }
   // Prisma errors
   else if (err.name === "PrismaClientKnownRequestError") {
     statusCode = 400;
