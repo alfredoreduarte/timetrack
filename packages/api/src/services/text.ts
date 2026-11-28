@@ -4,6 +4,13 @@ import { createError } from "../middleware/errorHandler";
 // An unpaired UTF-16 surrogate: Postgres can't store one.
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
 
+/**
+ * True for text Postgres can't store or that has no place in an id: a NUL
+ * or other control character, or an unpaired surrogate.
+ */
+export const hasBadChars = (value: string): boolean =>
+  /[\u0000-\u001f\u007f]/.test(value) || new RegExp(LONE_SURROGATE.source).test(value);
+
 /** Replaces unpaired surrogates with U+FFFD (same length). */
 export const wellFormed = (value: string): string => value.replace(LONE_SURROGATE, "\uFFFD");
 

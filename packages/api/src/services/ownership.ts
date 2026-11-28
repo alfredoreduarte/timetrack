@@ -1,5 +1,6 @@
 import { prisma, TxClient } from "../utils/database";
 import { createError } from "../middleware/errorHandler";
+import { hasBadChars } from "./text";
 
 type Db = TxClient | typeof prisma;
 
@@ -26,6 +27,9 @@ export async function resolveProjectAndTask(
   // "" is neither an id nor "no project"; treat it as a client mistake.
   if (projectId === "") throw createError("projectId cannot be empty; omit it or send null", 400);
   if (taskId === "") throw createError("taskId cannot be empty; omit it or send null", 400);
+  // No id has these, and Postgres can't take some of them as a parameter.
+  if (projectId && hasBadChars(projectId)) throw createError("Project not found", 404);
+  if (taskId && hasBadChars(taskId)) throw createError("Task not found", 404);
 
   let taskProjectId: string | null = null;
   if (taskId) {

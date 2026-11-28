@@ -503,7 +503,13 @@ export async function importAgentSessions(
 
   for (const s of sessions) {
     const base = { project: null, segments: 0, trackedSeconds: 0, startedAt: null, endedAt: null };
-    const sessionKey = cleanSessionKey(s.sessionKey);
+    let sessionKey: string | null;
+    try {
+      sessionKey = cleanSessionKey(s.sessionKey);
+    } catch (e) {
+      results.push({ ...base, sessionKey: String(s.sessionKey ?? ""), status: "invalid", reason: (e as Error).message });
+      continue;
+    }
     if (!sessionKey) {
       results.push({ ...base, sessionKey: String(s.sessionKey ?? ""), status: "invalid", reason: "missing sessionKey" });
       continue;
