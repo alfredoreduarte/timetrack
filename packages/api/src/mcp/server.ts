@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { prisma } from "../utils/database";
-import { AppError } from "../middleware/errorHandler";
+import { AppError, isUnstorableTextError, UNSTORABLE_TEXT } from "../middleware/errorHandler";
 import { logger } from "../utils/logger";
 import { ServiceContext } from "../services/context";
 import {
@@ -72,6 +72,8 @@ const guard = async (fn: () => Promise<ToolResult>): Promise<ToolResult> => {
     const err = e as AppError;
     if (err && typeof err.statusCode === "number" && err.statusCode < 500) return fail(err.message);
     if (e instanceof z.ZodError) return fail(e.errors.map((x) => x.message).join("; "));
+    // The caller's text, not a server fault: retrying won't help.
+    if (isUnstorableTextError(e)) return fail(UNSTORABLE_TEXT);
     logger.error("MCP tool failed", { error: (e as Error)?.message, stack: (e as Error)?.stack });
     return fail("Internal error; the change was not made. Try again, or report it if it keeps happening.");
   }
