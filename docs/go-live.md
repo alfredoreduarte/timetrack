@@ -220,13 +220,17 @@ to do at any time.
   uses its local socket only), but if it ever did, anyone could run
   containers as root on the droplet. Remove the rules:
   `ufw delete allow 2375/tcp && ufw delete allow 2376/tcp`.
-- **Disk:** the production deploy's first cleanup step
-  (`.github/workflows/deploy.yml`, "Freeing disk space") runs
+- **Disk:** the deploys' first cleanup step ("Freeing disk space") runs
   `docker system prune -af --volumes --filter "until=24h"`, which Docker
   refuses (`The "until" filter is not supported with "--volumes"`), so old
   images are never removed (6 GB reclaimable on 2026-11-28, disk at 67%).
-  Change that line to `docker image prune -af --filter "until=24h" || true`.
-  Don't just drop the filter: with `--volumes` and no filter, each deploy
-  would delete every volume no container is using at that moment.
+  The line is in three places: `.github/workflows/deploy.yml` and both jobs
+  of `.github/workflows/deploy-staging.yml` (deploy and roll back). Change
+  each to `docker image prune -af --filter "until=24h" || true`. Don't fix
+  it by dropping the filter instead: `docker system prune -a` without one
+  also deletes all build cache, which the next line (`docker builder prune
+  --filter "until=24h"`) keeps on purpose so builds stay fast enough for
+  the deploy's time limit. (`--volumes` only removes anonymous volumes on
+  this Docker, so the named database volumes were never at risk.)
 - **Stripe emails:** in Settings → Customer emails, turn on receipts and
   failed-payment emails, so customers hear about card problems.
