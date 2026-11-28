@@ -215,5 +215,10 @@ to do at any time.
 - **Logs:** the API's log files and the web, API and landing containers'
   logs rotate by size (set in the code and compose files), and the host's
   nginx logs rotate with logrotate.
+- **Firewall:** `ufw` allows 2375/tcp and 2376/tcp (the Docker API's
+  network ports) from anywhere. Nothing listens on them today (dockerd
+  uses its local socket only), but if it ever did, anyone could run
+  containers as root on the droplet. Remove the rules:
+  `ufw delete allow 2375/tcp && ufw delete allow 2376/tcp`.
 - **Stripe emails:** in Settings → Customer emails, turn on receipts and
   failed-payment emails, so customers hear about card problems.
