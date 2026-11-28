@@ -251,6 +251,16 @@ describe("POST /agent-events (hooks)", () => {
     expect(res.body.action).toBe("started");
     const t = await prisma.timer.findFirstOrThrow({});
     expect(t.description).toMatch(/😀$/);
+    // The agent's context quotes the folder without half an emoji either.
+    expect(res.body.context).toMatch(/😀"/);
+    expect(res.body.context).not.toContain("\\ud83d");
+  });
+
+  it("answers 400 for a session id with a control character", async () => {
+    const { auth } = await createUser();
+    const res = await api().post("/agent-events").set(auth).send(ccPayload("SessionStart", { session_id: "cc\u0000x" }));
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/control characters/);
   });
 
   it("keeps other users' sessions separate even with the same session id", async () => {
