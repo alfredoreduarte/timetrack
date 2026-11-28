@@ -10,6 +10,7 @@ import swaggerJsdoc from "swagger-jsdoc";
 
 import { errorHandler } from "./middleware/errorHandler";
 import { sanitizeInputs } from "./middleware/sanitization";
+import { hasBadChars } from "./services/text";
 import { logger } from "./utils/logger";
 import { prisma } from "./utils/database";
 import { setRealtimeServer } from "./realtime";
@@ -491,6 +492,19 @@ export function createApp() {
       uptime: process.uptime(),
       environment: process.env.NODE_ENV || "development",
     });
+  });
+
+  // No id has a NUL, another control character or an unpaired surrogate, and
+  // Postgres can't take a NUL as a parameter: such a path matches nothing.
+  app.use((req, res, next) => {
+    let path: string;
+    try {
+      path = decodeURIComponent(req.path);
+    } catch {
+      return next(); // malformed escapes: Express answers those itself
+    }
+    if (hasBadChars(path)) return res.status(404).json({ error: "Not found" });
+    next();
   });
 
   // API Routes
