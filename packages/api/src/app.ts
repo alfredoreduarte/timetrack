@@ -280,6 +280,13 @@ export function createApp() {
       if (auth && AUTH_BEARER_SHAPE.test(auth)) {
         return true;
       }
+      // The health check isn't counted: Docker, the deploys and uptime
+      // monitors poll it, and the host's nginx proxies it without setting
+      // X-Forwarded-For, so a caller's own header becomes req.ip there and
+      // counting it would let anyone spend another address's allowance.
+      if (/^\/health\/?$/.test(req.path)) {
+        return true;
+      }
       return false;
     },
   });
