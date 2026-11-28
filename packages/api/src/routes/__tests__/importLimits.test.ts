@@ -320,15 +320,34 @@ describe("transcript import limits", () => {
   it("imports the rest of a batch around sessions with odd text", async () => {
     const a = await createUser();
     const spans = writeBody("x").sessions[0].spans;
+    const tokens = { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 };
     const sessions = [
       { sessionKey: "before", spans },
       { sessionKey: "emoji-cut", cwd: "/x" + "😀".repeat(400), spans },
       { sessionKey: "lone-low", title: "\uDC00<p>\uDC00", spans },
+      // Text Postgres can't take: reported invalid, the rest carry on.
+      { sessionKey: "nul-model", spans, usage: { "model\u0000": tokens } },
+      { sessionKey: "lone-model", spans, usage: { "model\uD800": tokens } },
+      { sessionKey: "nul-project", spans, projectId: "p\u0000" },
+      { sessionKey: "lone-project", spans, projectId: "p\uDC00" },
+      { sessionKey: "nul\u0000key", spans },
       { sessionKey: "after", spans },
     ];
+    const expected = ["imported", "imported", "imported", "invalid", "invalid", "invalid", "invalid", "invalid", "imported"];
+    // The preview says what the import then does.
+    const preview = await api().post("/agent-sessions/import").set(a.auth).send({ dryRun: true, sessions });
+    expect(preview.status).toBe(200);
+    expect(preview.body.sessions.map((r: { status: string }) => r.status)).toEqual(expected);
     const res = await api().post("/agent-sessions/import").set(a.auth).send({ sessions });
     expect(res.status).toBe(200);
-    expect(res.body.sessions.map((r: { status: string }) => r.status)).toEqual(["imported", "imported", "imported", "imported"]);
+    expect(res.body.sessions.map((r: { status: string }) => r.status)).toEqual(expected);
+    expect(res.body.sessions.slice(3, 8).map((r: { reason: string }) => r.reason)).toEqual([
+      "Invalid model name",
+      "Invalid model name",
+      "Project not found",
+      "Project not found",
+      "sessionKey must not contain control characters",
+    ]);
     // The cut drops the half emoji rather than storing a replacement character.
     const cut = await prisma.timer.findFirstOrThrow({ where: { userId: a.user.id, sessionKey: "emoji-cut" } });
     expect(cut.description).toMatch(/😀$/);

@@ -8,7 +8,7 @@ import { ServiceContext, systemContext } from "./context";
 import { diffFields, recordAudit, AuditChanges } from "./audit";
 import { getHourlyRate } from "./rates";
 import { resolveProjectAndTask } from "./ownership";
-import { cleanText, DESCRIPTION_MAX, wellFormed } from "./text";
+import { cleanText, DESCRIPTION_MAX, hasBadChars, wellFormed } from "./text";
 import { assertAgentSlot, assertCanRunTimer } from "./limits";
 import { learnRepoMapping, resolveProjectForRepo } from "./repos";
 import { estimateCost, TokenCounts } from "../billing/pricing";
@@ -186,6 +186,8 @@ export const cleanSessionKey = (value: string | null | undefined): string | null
   if (value === undefined || value === null) return null;
   const v = wellFormed(value).trim();
   if (!v) return null;
+  // Ids, not text: a control character is a broken client (and NUL can't be stored).
+  if (/[\u0000-\u001f\u007f]/.test(v)) throw createError("sessionKey must not contain control characters", 400);
   if (v.length > 200) throw createError("sessionKey must be at most 200 characters", 400);
   return v;
 };
@@ -904,7 +906,7 @@ export function validateUsage(usage: Record<string, TokenCounts>) {
   const models = Object.keys(usage);
   if (models.length > MAX_MODELS_PER_TIMER) throw createError(`At most ${MAX_MODELS_PER_TIMER} models per timer`, 400);
   for (const [model, counts] of Object.entries(usage)) {
-    if (!model || model.length > 100) throw createError("Invalid model name", 400);
+    if (!model || model.length > 100 || hasBadChars(model)) throw createError("Invalid model name", 400);
     for (const f of TOKEN_FIELDS) {
       const v = counts[f];
       if (v !== undefined && (!Number.isInteger(v) || v < 0 || v > 1e12)) {

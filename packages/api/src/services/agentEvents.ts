@@ -119,11 +119,13 @@ const summarize = (t: TimerView): AgentEventResult["timer"] => ({
  */
 export const quoteData = (value: string, max = 80): string =>
   JSON.stringify(
-    value
-      .replace(/[\u0000-\u001f\u007f`"\\]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, max)
+    cutText(
+      value
+        .replace(/[\u0000-\u001f\u007f`"\\]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim(),
+      max
+    )
   );
 
 const isPathPattern = (pattern: string) => pattern.startsWith("/") || /^[a-z]:\//i.test(pattern);
