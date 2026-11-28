@@ -1,4 +1,6 @@
 import { api, resetDb, createUser, createProject, disconnect } from "../../test/helpers";
+import { prisma } from "../../utils/database";
+import { isUnstorableTextError } from "../../middleware/errorHandler";
 
 beforeEach(resetDb);
 afterAll(disconnect);
@@ -31,7 +33,25 @@ describe("ids and query values with characters no id has", () => {
       const res = await api().get(path).set(auth);
       expect([path, res.status, res.body.error]).toEqual([path, 400, "The request contains characters that can't be stored"]);
     }
-    const body = await api().post("/favorites").set(auth).send({ projectId: "\u0000" });
-    expect([body.status, body.body.error]).toEqual([400, "The request contains characters that can't be stored"]);
+    for (const projectId of ["\u0000", "\uD800", "a\uDC00"]) {
+      const body = await api().post("/favorites").set(auth).send({ projectId });
+      expect([projectId, body.status, body.body.error]).toEqual([projectId, 400, "The request contains characters that can't be stored"]);
+    }
+  });
+
+  it("recognizes each way the database refuses such text, and nothing else", async () => {
+    const refusals = await Promise.all(
+      [
+        () => prisma.timer.findFirst({ where: { id: "a\u0000b" } }), // Postgres 22021
+        () => prisma.timer.findFirst({ where: { id: "\uD800" } }), // Prisma: unexpected end of hex escape
+        () => prisma.timer.findFirst({ where: { id: "a\uDC00" } }), // Prisma: lone leading surrogate
+        () => prisma.$queryRaw`SELECT ${"\uD800"}::text`, // a validation error on a raw query
+        () => prisma.$queryRaw`SELECT ${"a\u0000b"}::text`,
+      ].map((q) => q().then(() => null, (e: unknown) => e))
+    );
+    expect(refusals.map(isUnstorableTextError)).toEqual([true, true, true, true, true]);
+    // Other database errors are not the request's text.
+    const other = await prisma.timer.update({ where: { id: "missing" }, data: { description: "x" } }).catch((e: unknown) => e);
+    expect(isUnstorableTextError(other)).toBe(false);
   });
 });
