@@ -92,6 +92,17 @@ describe("graceful shutdown", () => {
 describe("the API server's shutdown", () => {
   it("closes live-board websockets and idle connections instead of waiting for them", async () => {
     const { httpServer, io } = createApp();
+    let exitedAt = 0;
+    // Set up at startup, as in server.ts.
+    const shutdown = serverShutdown({
+      httpServer,
+      io,
+      stopJobs: () => undefined,
+      disconnect: async () => undefined,
+      exit: () => (exitedAt = Date.now()),
+      drainMs: 3000,
+      flushLogs: async () => undefined,
+    });
     await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
     const { port } = httpServer.address() as net.AddressInfo;
     const connect = (request: string, until: RegExp) =>
@@ -111,29 +122,25 @@ describe("the API server's shutdown", () => {
         "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
       /101 Switching Protocols/
     );
+    let gotCloseFrame = false;
     websocket.on("data", (d: Buffer) => {
-      for (let i = 0; i < d.length; i++) if ((d[i] & 0x0f) === 0x8 && (d[i] & 0x80) !== 0) websocket.destroy();
+      for (let i = 0; i < d.length; i++)
+        if ((d[i] & 0x0f) === 0x8 && (d[i] & 0x80) !== 0) {
+          gotCloseFrame = true;
+          websocket.destroy();
+        }
     });
     // And an idle keep-alive connection after a request.
     const keepAlive = await connect("GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n", /"status":"OK"/);
     const closed = (s: net.Socket) => new Promise<void>((resolve) => (s.destroyed ? resolve() : s.once("close", () => resolve())));
 
-    let exitedAt = 0;
     const started = Date.now();
-    const shutdown = serverShutdown({
-      httpServer,
-      io,
-      stopJobs: () => undefined,
-      disconnect: async () => undefined,
-      exit: () => (exitedAt = Date.now()),
-      drainMs: 3000,
-      flushLogs: async () => undefined,
-    });
     await shutdown("SIGTERM");
     await Promise.all([closed(websocket), closed(keepAlive)]);
     expect(exitedAt).toBeGreaterThan(0);
     // Well before the drain time: nothing was left to force.
     expect(exitedAt - started).toBeLessThan(1500);
+    expect(gotCloseFrame).toBe(true); // told to go, not just dropped
     expect(httpServer.listening).toBe(false);
   });
 });
@@ -144,6 +151,16 @@ describe("the API server's shutdown, with a request still running", () => {
     const httpServer = http.createServer((_req, res) => {
       setTimeout(() => res.end("done"), 300);
     });
+    let exitedAt = 0;
+    const shutdown = serverShutdown({
+      httpServer,
+      io: { engine: { close: () => undefined } }, // no realtime clients here
+      stopJobs: () => undefined,
+      disconnect: async () => undefined,
+      exit: () => (exitedAt = Date.now()),
+      drainMs: 3000,
+      flushLogs: async () => undefined,
+    });
     await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
     const { port } = httpServer.address() as net.AddressInfo;
     const socket = net.connect(port, "127.0.0.1", () => socket.write("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n"));
@@ -152,22 +169,83 @@ describe("the API server's shutdown, with a request still running", () => {
     const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
     await new Promise((r) => setTimeout(r, 50)); // the request is in flight
 
-    let exitedAt = 0;
     const started = Date.now();
+    await shutdown("SIGTERM");
+    await closed;
+    expect(response).toMatch(/done$/); // it finished, then was closed
+    expect(exitedAt - started).toBeLessThan(800); // the response's 300 ms, not a keep-alive timeout nor the drain
+  });
+});
+
+describe("the API server's shutdown, with clients that don't cooperate", () => {
+  it("drops a websocket whose client never answers the close frame", async () => {
+    const { httpServer, io } = createApp();
+    await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+    const { port } = httpServer.address() as net.AddressInfo;
+    let exitedAt = 0;
+    // Set up at startup, as in server.ts, so it sees the upgrade.
     const shutdown = serverShutdown({
       httpServer,
-      // socket.io's close ends with closing the HTTP server it is attached to.
-      io: { close: (done) => httpServer.close(() => done?.()) },
+      io,
       stopJobs: () => undefined,
       disconnect: async () => undefined,
       exit: () => (exitedAt = Date.now()),
       drainMs: 3000,
+      websocketCloseMs: 200,
       flushLogs: async () => undefined,
     });
+    // A client gone dark (a laptop with its lid shut): it reads nothing back.
+    const socket = net.connect(port, "127.0.0.1", () =>
+      socket.write(
+        "GET /socket.io/?EIO=4&transport=websocket HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+          "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+      )
+    );
+    await new Promise<void>((resolve) => socket.on("data", (d) => /101 Switching Protocols/.test(d.toString()) && resolve()));
+    const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+    const started = Date.now();
     await shutdown("SIGTERM");
     await closed;
-    expect(response).toMatch(/done$/); // it finished, then was closed
-    expect(exitedAt - started).toBeLessThan(1500); // not the keep-alive timeout, nor the drain time
+    expect(exitedAt - started).toBeLessThan(1500); // dropped, not the drain time
+  });
+
+  it("lets a large response finish even when its reader is slow", async () => {
+    const size = 8 * 1024 * 1024;
+    const httpServer = http.createServer((_req, res) => res.end(Buffer.alloc(size, 120)));
+    let exitedAt = 0;
+    const shutdown = serverShutdown({
+      httpServer,
+      io: { engine: { close: () => undefined } }, // no realtime clients here
+      stopJobs: () => undefined,
+      disconnect: async () => undefined,
+      exit: () => (exitedAt = Date.now()),
+      drainMs: 5000,
+      flushLogs: async () => undefined,
+    });
+    await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+    const { port } = httpServer.address() as net.AddressInfo;
+    const socket = net.connect(port, "127.0.0.1", () => socket.write("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n\r\n"));
+    let received = Buffer.alloc(0);
+    let slowReader = true;
+    socket.on("data", (d: Buffer) => {
+      received = Buffer.concat([received, d]);
+      if (slowReader) socket.pause(); // the response is end()ed but far from flushed
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+    const shuttingDown = shutdown("SIGTERM");
+    // Keep reading slowly for a while, then normally.
+    const slow = setInterval(() => socket.resume(), 50);
+    setTimeout(() => {
+      clearInterval(slow);
+      slowReader = false;
+      socket.resume();
+    }, 600);
+    await shuttingDown;
+    await closed;
+    const body = received.subarray(received.indexOf("\r\n\r\n") + 4);
+    expect(body.length).toBe(size); // the whole response, not a cut one
+    expect(exitedAt).toBeGreaterThan(0);
   });
 });
 
