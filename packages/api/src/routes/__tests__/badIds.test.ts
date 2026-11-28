@@ -37,6 +37,9 @@ describe("ids and query values with characters no id has", () => {
       const body = await api().post("/favorites").set(auth).send({ projectId });
       expect([projectId, body.status, body.body.error]).toEqual([projectId, 400, "The request contains characters that can't be stored"]);
     }
+    // Prisma rejects the next $disconnect() while its last query is one it
+    // refused (see shutdown.ts); an ordinary one clears that for afterAll.
+    await prisma.user.count();
   });
 
   it("recognizes each way the database refuses such text, and nothing else", async () => {
