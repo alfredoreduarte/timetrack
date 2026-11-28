@@ -32,9 +32,10 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-    # Uncomment to expose PostgreSQL port (optional for production)
+    # To reach PostgreSQL from the droplet (or over `ssh -L`), uncomment; keep
+    # it on loopback, as everywhere here
     # ports:
-    #   - "${POSTGRES_PORT:-3012}:5432"
+    #   - "127.0.0.1:${POSTGRES_PORT:-3012}:5432"
 
   # API Service
   api:
@@ -124,9 +125,10 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-    # Uncomment to expose Redis port (optional for production)
+    # To reach Redis from the droplet (or over `ssh -L`), uncomment; keep it on
+    # loopback, as everywhere here
     # ports:
-    #   - "${REDIS_PORT:-3013}:6379"
+    #   - "127.0.0.1:${REDIS_PORT:-3013}:6379"
 
   # Marketing Landing Service (static nginx)
   landing:
