@@ -4,6 +4,7 @@ import { logger } from "./utils/logger";
 
 /** Docker sends SIGKILL 10 s after SIGTERM: leave time to disconnect and flush. */
 const DRAIN_MS = 8000;
+const DISCONNECT_MS = 1000;
 
 /**
  * The SIGTERM/SIGINT handler, in order: stop background jobs; stop taking
@@ -12,7 +13,10 @@ const DRAIN_MS = 8000;
  * The database goes after the requests, so none loses its transaction.
  * A failed disconnect is logged, never fatal: Prisma rejects $disconnect()
  * while the last query it was sent is one it refused (e.g. an id with an
- * unpaired surrogate). A second signal while shutting down does nothing.
+ * unpaired surrogate). It is also given at most disconnectMs: after a forced
+ * drain it would wait for the abandoned request's query, and Postgres rolls
+ * back what an exit leaves open. A second signal while shutting down does
+ * nothing.
  */
 export function gracefulShutdown(deps: {
   stopJobs: () => void;
@@ -24,6 +28,7 @@ export function gracefulShutdown(deps: {
   flushLogs: () => Promise<void>;
   exit: (code: number) => void;
   drainMs?: number;
+  disconnectMs?: number;
 }): (signal: string) => Promise<void> {
   let started = false;
   return async (signal) => {
@@ -47,9 +52,20 @@ export function gracefulShutdown(deps: {
     }
     clearTimeout(timer);
 
-    await deps.disconnect().catch((e: unknown) => {
-      logger.warn("Database disconnect failed during shutdown", { error: e instanceof Error ? e.message : String(e) });
-    });
+    let disconnectTimer: NodeJS.Timeout | undefined;
+    const disconnectMs = deps.disconnectMs ?? DISCONNECT_MS;
+    await Promise.race([
+      deps.disconnect().catch((e: unknown) => {
+        logger.warn("Database disconnect failed during shutdown", { error: e instanceof Error ? e.message : String(e) });
+      }),
+      new Promise<void>((resolve) => {
+        disconnectTimer = setTimeout(() => {
+          logger.warn(`Database disconnect still waiting after ${disconnectMs} ms; exiting anyway`);
+          resolve();
+        }, disconnectMs);
+      }),
+    ]);
+    clearTimeout(disconnectTimer);
     logger.info("Process terminated");
     await deps.flushLogs().catch(() => undefined);
     deps.exit(0);
@@ -61,7 +77,8 @@ export function gracefulShutdown(deps: {
  * timeoutMs (winston writes asynchronously, and process.exit would drop the
  * rest). Ending the logger doesn't end its file streams, so each transport
  * is closed once it has taken every entry, and its file stream closes once
- * all of that is on disk. The logger takes no more entries afterwards.
+ * all of that is on disk. Entries logged afterwards (by work still finishing
+ * during the exit) are dropped rather than thrown.
  */
 export function flushLogger(target: winston.Logger, timeoutMs = 1000): Promise<void> {
   const files = target.transports.filter((t) => t instanceof winston.transports.File);
@@ -81,6 +98,8 @@ export function flushLogger(target: winston.Logger, timeoutMs = 1000): Promise<v
         });
       })
   );
+  // A write after end() is an error: drop it instead of throwing in the caller.
+  target.on("error", () => undefined);
   target.end();
   let timer: NodeJS.Timeout | undefined;
   return Promise.race([
@@ -101,18 +120,27 @@ export function serverShutdown(opts: {
   drainMs?: number;
   flushLogs?: () => Promise<void>;
 }): (signal: string) => Promise<void> {
+  let sweep: NodeJS.Timeout | undefined;
   return gracefulShutdown({
     stopJobs: opts.stopJobs,
     // socket.io drops its clients (live boards hold websockets open) and
-    // then closes the HTTP server, which waits for requests in flight;
-    // idle keep-alive connections are closed at once (Node 18 waits for
-    // them otherwise).
+    // then closes the HTTP server, which waits for requests in flight.
+    // Keep-alive connections are closed as they go idle, including those
+    // whose request was still running (the server would otherwise keep
+    // them for its keep-alive timeout).
     closeServer: () =>
       new Promise<void>((resolve) => {
-        opts.io.close(() => resolve());
         opts.httpServer.closeIdleConnections();
+        sweep = setInterval(() => opts.httpServer.closeIdleConnections(), 100);
+        opts.io.close(() => {
+          clearInterval(sweep);
+          resolve();
+        });
       }),
-    forceClose: () => opts.httpServer.closeAllConnections(),
+    forceClose: () => {
+      clearInterval(sweep);
+      opts.httpServer.closeAllConnections();
+    },
     disconnect: opts.disconnect,
     flushLogs: opts.flushLogs ?? (() => flushLogger(logger)),
     exit: opts.exit,
