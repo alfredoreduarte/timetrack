@@ -1,7 +1,7 @@
 import * as imports from "../../services/imports";
 import { importRequestBytes, IMPORT_ROW_BYTES } from "../../services/imports";
 import * as text from "../../services/text";
-import { api, resetDb, createUser, disconnect } from "../../test/helpers";
+import { api, resetDb, createUser, createProject, disconnect } from "../../test/helpers";
 import { prisma } from "../../utils/database";
 
 const LIMITS = [
@@ -351,6 +351,41 @@ describe("transcript import limits", () => {
     // The cut drops the half emoji rather than storing a replacement character.
     const cut = await prisma.timer.findFirstOrThrow({ where: { userId: a.user.id, sessionKey: "emoji-cut" } });
     expect(cut.description).toMatch(/😀$/);
+  });
+
+  it("handles a project deleted while an import writes to it, session by session", async () => {
+    const a = await createUser();
+    const spans = writeBody("x").sessions[0].spans;
+    const web = await createProject(a.user.id, { name: "Web", repoPatterns: ["github.com/acme/web"] });
+    const api2 = await createProject(a.user.id, { name: "API" });
+    // Each project goes after its session picked it, just before that session's write.
+    const original = prisma.$transaction.bind(prisma) as (...args: unknown[]) => Promise<unknown>;
+    const toDelete = [web.id, api2.id];
+    jest.spyOn(prisma, "$transaction").mockImplementation((async (...args: unknown[]) => {
+      const id = typeof args[0] === "function" ? toDelete.shift() : undefined;
+      if (id) await prisma.project.delete({ where: { id } });
+      return original(...args);
+    }) as never);
+    const res = await api()
+      .post("/agent-sessions/import")
+      .set(a.auth)
+      .send({
+        sessions: [
+          { sessionKey: "by-repo", gitRemote: "https://github.com/acme/web.git", spans },
+          { sessionKey: "by-id", projectId: api2.id, spans },
+          { sessionKey: "after", spans },
+        ],
+      });
+    expect(res.status).toBe(200);
+    // Matched by repo: imported unassigned. Asked for by id: reported.
+    expect(res.body.sessions.map((r: { status: string; project: unknown }) => [r.status, r.project])).toEqual([
+      ["imported", null],
+      ["invalid", null],
+      ["imported", null],
+    ]);
+    expect(res.body.sessions[1].reason).toBe("Project not found");
+    expect(await prisma.timer.count({ where: { userId: a.user.id } })).toBe(2);
+    expect(await prisma.timer.count({ where: { userId: a.user.id, projectId: { not: null } } })).toBe(0);
   });
 
   it("reports a session whose title can't be cleaned as invalid, not the batch", async () => {

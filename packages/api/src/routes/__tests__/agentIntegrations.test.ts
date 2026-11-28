@@ -256,6 +256,14 @@ describe("POST /agent-events (hooks)", () => {
     expect(res.body.context).not.toContain("\\ud83d");
   });
 
+  it("quotes a folder with an unpaired surrogate without an escape", async () => {
+    const { auth } = await createUser();
+    const res = await api().post("/agent-events").set(auth).send(ccPayload("SessionStart", { cwd: "/a/x\uD83Dy" }));
+    expect(res.status).toBe(200);
+    expect(res.body.context).toContain("x\uFFFDy");
+    expect(res.body.context).not.toMatch(/\\u[0-9a-f]{4}/i);
+  });
+
   it("answers 400 for a session id with a control character", async () => {
     const { auth } = await createUser();
     const res = await api().post("/agent-events").set(auth).send(ccPayload("SessionStart", { session_id: "cc\u0000x" }));
