@@ -367,6 +367,18 @@ async function importOne(
         const skip = await storedCopyBlocker(tx, ctx.userId, existing.id, incoming);
         if (skip) throw new SkipSession(skip);
       }
+      if (projectId) {
+        // Locks the project (KEY SHARE) for the write: a delete goes first or
+        // waits, so the timer and segments never point at a deleted project.
+        try {
+          await resolveProjectAndTask(tx, ctx.userId, { projectId });
+        } catch (e) {
+          if (s.projectId || (e as AppError).statusCode !== 404) throw e;
+          // The project its repo matched was deleted meanwhile: unassigned.
+          projectId = null;
+          result.project = null;
+        }
+      }
       const rate = await getHourlyRate(tx, ctx.userId, projectId, null);
       const data = {
         status: "stopped",

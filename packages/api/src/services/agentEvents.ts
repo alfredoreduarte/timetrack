@@ -10,7 +10,7 @@ import {
   TimerView,
 } from "./timers";
 import { repoLabel } from "./repos";
-import { cutText } from "./text";
+import { cutText, wellFormed } from "./text";
 
 /**
  * Translates agent lifecycle events (Claude Code hooks, Cursor hooks, or any
@@ -120,7 +120,7 @@ const summarize = (t: TimerView): AgentEventResult["timer"] => ({
 export const quoteData = (value: string, max = 80): string =>
   JSON.stringify(
     cutText(
-      value
+      wellFormed(value)
         .replace(/[\u0000-\u001f\u007f`"\\]/g, " ")
         .replace(/\s+/g, " ")
         .trim(),
