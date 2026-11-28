@@ -1,6 +1,9 @@
 import * as imports from "../../services/imports";
 import { importRequestBytes, IMPORT_ROW_BYTES } from "../../services/imports";
 import * as text from "../../services/text";
+import * as rates from "../../services/rates";
+import { deleteProject } from "../../services/deletions";
+import { systemContext } from "../../services/context";
 import { api, resetDb, createUser, createProject, disconnect } from "../../test/helpers";
 import { prisma } from "../../utils/database";
 
@@ -386,6 +389,68 @@ describe("transcript import limits", () => {
     expect(res.body.sessions[1].reason).toBe("Project not found");
     expect(await prisma.timer.count({ where: { userId: a.user.id } })).toBe(2);
     expect(await prisma.timer.count({ where: { userId: a.user.id, projectId: { not: null } } })).toBe(0);
+  });
+
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const byRepo = (auth: Record<string, string>) =>
+    api()
+      .post("/agent-sessions/import")
+      .set(auth)
+      .send({ sessions: [{ sessionKey: "s1", gitRemote: "https://github.com/acme/web.git", spans: writeBody("x").sessions[0].spans }] })
+      .then((r) => r);
+
+  it("holds the project through the write: a delete that comes meanwhile waits for it", async () => {
+    const a = await createUser();
+    const web = await createProject(a.user.id, { name: "Web", repoPatterns: ["github.com/acme/web"] });
+    // Inside the write, after the project is re-resolved: start the delete,
+    // give it time to reach the project's lock, then go on.
+    const real = rates.getHourlyRate;
+    let del: Promise<unknown> | null = null;
+    jest.spyOn(rates, "getHourlyRate").mockImplementation(async (...args) => {
+      if (!del) {
+        del = deleteProject(systemContext(a.user.id), web.id).then(
+          (r) => r,
+          (e) => `failed: ${e}`
+        );
+        await sleep(300);
+      }
+      return real(...args);
+    });
+    const res = await byRepo(a.auth);
+    expect(res.status).toBe(200);
+    expect(res.body.sessions[0]).toMatchObject({ status: "imported", project: { id: web.id } });
+    // The delete went after the import, and took its segments with it.
+    expect(await del).toEqual({ entriesDeleted: 2 });
+    expect(await prisma.project.count({ where: { id: web.id } })).toBe(0);
+  });
+
+  it("waits for a delete that holds the project, then imports without it", async () => {
+    const a = await createUser();
+    const web = await createProject(a.user.id, { name: "Web", repoPatterns: ["github.com/acme/web"] });
+    // A delete that has locked the project and not yet committed.
+    let commit!: () => void;
+    const gate = new Promise<void>((r) => (commit = r));
+    let locked!: () => void;
+    const lockedP = new Promise<void>((r) => (locked = r));
+    const deleting = prisma.$transaction(
+      async (t) => {
+        await t.$queryRaw`SELECT id FROM projects WHERE id = ${web.id} FOR UPDATE`;
+        locked();
+        await gate;
+        await t.project.delete({ where: { id: web.id } });
+      },
+      { timeout: 20_000 }
+    );
+    await lockedP;
+    // The repo match reads the project unlocked; the write then waits on it.
+    const importing = byRepo(a.auth);
+    await sleep(300);
+    commit();
+    await deleting;
+    const res = await importing;
+    expect(res.status).toBe(200);
+    expect(res.body.sessions[0]).toMatchObject({ status: "imported", project: null });
+    expect(await prisma.timer.count({ where: { userId: a.user.id, projectId: null } })).toBe(1);
   });
 
   it("reports a session whose title can't be cleaned as invalid, not the batch", async () => {
