@@ -1,8 +1,9 @@
 # Going live
 
 What's left to take payments once the release is in production, in order.
-Each step says where it happens and how to check it. Nothing here needs a
-code change.
+Each step says where it happens and how to check it. Apart from the site's
+contact details and the deploy-workflow fix under "After launch" (both
+merged to `main` through a PR), nothing here needs a code change.
 
 Server paths below are on the droplet (`ssh root@track.alfredo.re`):
 
@@ -228,9 +229,10 @@ to do at any time.
   of `.github/workflows/deploy-staging.yml` (deploy and roll back). Change
   each to `docker image prune -af --filter "until=24h" || true`. Don't fix
   it by dropping the filter instead: `docker system prune -a` without one
-  also deletes all build cache, which the next line (`docker builder prune
-  --filter "until=24h"`) keeps on purpose so builds stay fast enough for
-  the deploy's time limit. (`--volumes` only removes anonymous volumes on
-  this Docker, so the named database volumes were never at risk.)
+  also deletes all build cache, which the next command
+  (`docker builder prune -af --filter "until=24h"`) keeps on purpose so
+  builds stay fast enough for the deploy's time limit. (`--volumes` only
+  removes anonymous volumes on this Docker, so the named database volumes
+  were never at risk.)
 - **Stripe emails:** in Settings → Customer emails, turn on receipts and
   failed-payment emails, so customers hear about card problems.
