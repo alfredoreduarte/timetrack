@@ -1,4 +1,4 @@
-import { api, resetDb, createUser, disconnect } from "../../test/helpers";
+import { api, resetDb, createUser, createProject, disconnect } from "../../test/helpers";
 
 beforeEach(resetDb);
 afterAll(disconnect);
@@ -12,15 +12,26 @@ describe("ids and query values with characters no id has", () => {
     }
     expect((await api().post("/timers/%00/stop").set(auth).send({})).status).toBe(404);
     expect((await api().patch("/timers/%00").set(auth).send({ description: "x" })).status).toBe(404);
-    // An ordinary unknown id is still the route's own 404.
-    expect((await api().get("/timers/abc").set(auth)).status).toBe(404);
+    // Ordinary ids still reach their routes: an unknown one gets the route's
+    // own 404, a real one its record.
+    const unknown = await api().get("/timers/abc").set(auth);
+    expect([unknown.status, unknown.body]).toEqual([404, { error: "Timer not found" }]);
   });
 
-  it("answers 400 for a NUL in a query string the database would get", async () => {
+  it("still serves a real id", async () => {
+    const { user, auth } = await createUser();
+    const project = await createProject(user.id);
+    const res = await api().get(`/projects/${project.id}`).set(auth);
+    expect(res.status).toBe(200);
+  });
+
+  it("answers 400 for a NUL in a query string or body the database would get", async () => {
     const { auth } = await createUser();
     for (const path of ["/time-entries?projectId=%00", "/reports/summary?projectId=%00"]) {
       const res = await api().get(path).set(auth);
       expect([path, res.status, res.body.error]).toEqual([path, 400, "The request contains characters that can't be stored"]);
     }
+    const body = await api().post("/favorites").set(auth).send({ projectId: "\u0000" });
+    expect([body.status, body.body.error]).toEqual([400, "The request contains characters that can't be stored"]);
   });
 });

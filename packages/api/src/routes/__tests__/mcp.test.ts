@@ -1,5 +1,6 @@
 import { prisma } from "../../utils/database";
 import { api, resetDb, createUser, createApiKey, createProject, disconnect } from "../../test/helpers";
+import { logger } from "../../utils/logger";
 
 beforeEach(resetDb);
 afterAll(disconnect);
@@ -149,5 +150,25 @@ describe("remote MCP endpoint", () => {
     expect(res.headers["www-authenticate"]).toMatch(/Bearer/);
     const { auth } = await createUser();
     expect((await api().get("/mcp").set(auth)).status).toBe(405);
+  });
+});
+
+describe("MCP tool arguments with characters no id has", () => {
+  it("answers as the caller's error, without logging a server fault", async () => {
+    const { user } = await createUser();
+    const key = await createApiKey(user.id, { name: "Claude Code" });
+    const logged = jest.spyOn(logger, "error");
+    try {
+      for (const [name, args] of [
+        ["stop_timer", { timerId: "\u0000" }],
+        ["list_entries", { projectId: "\u0000" }],
+      ] as const) {
+        const res = await call(key.auth, name, args);
+        expect([name, res.isError, res.text]).toEqual([name, true, "Error: The request contains characters that can't be stored"]);
+      }
+      expect(logged.mock.calls.filter((args) => String(args[0]) === "MCP tool failed")).toEqual([]);
+    } finally {
+      logged.mockRestore();
+    }
   });
 });
