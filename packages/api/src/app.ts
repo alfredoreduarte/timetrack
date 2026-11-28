@@ -281,12 +281,14 @@ export function createApp() {
         return true;
       }
       // Nothing under /health is counted. Docker, the deploys and uptime
-      // monitors poll the health check, and the host's nginx proxies every
-      // path starting with /health (a prefix location) without setting
-      // X-Forwarded-For, so there a caller's own header becomes req.ip:
-      // counting /healthz or /health/x would let anyone spend another
-      // address's allowance. GET /health is the only route among them; the
-      // rest are 404s either way.
+      // monitors poll the health check. And the droplet's host nginx has had
+      // a prefix `location /health` that sets no forwarding headers
+      // (nginx-host-config.example now uses `location = /health`; see
+      // docs/go-live.md, After launch): behind a config like that, a caller's
+      // own X-Forwarded-For becomes req.ip for every path starting with
+      // /health, and counting those would let anyone spend another address's
+      // allowance. GET /health is the only route among them; the rest are
+      // 404s either way.
       if (req.path.startsWith("/health")) {
         return true;
       }

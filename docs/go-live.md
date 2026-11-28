@@ -230,9 +230,12 @@ to do at any time.
   address the caller claims. Make each block match `nginx-host-config.example`:
   `location = /health {` plus the four `proxy_set_header` lines, then
   `nginx -t && systemctl reload nginx`. **Check:**
-  `curl -s https://track.alfredo.re/health` still answers `{"status":"OK",...}`,
-  and `https://track.alfredo.re/healthz` is the site's own page, not the API's
-  `{"error":...}`.
+  `grep -n -A7 'location = /health' /etc/nginx/sites-available/timetrack`
+  shows two blocks, each with
+  `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. Then, for
+  both `https://track.alfredo.re` and `https://staging.track.alfredo.re`,
+  `/health` still answers `{"status":"OK",...}` and `/healthz` is the
+  site's own page, not the API's `{"error":"Route not found"}`.
 - **Disk:** the deploys' first cleanup step ("Freeing disk space") runs
   `docker system prune -af --volumes --filter "until=24h"`, which Docker
   refuses (`The "until" filter is not supported with "--volumes"`), so old
