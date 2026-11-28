@@ -31,11 +31,19 @@ describe("the global rate limit", () => {
 
   it("never counts the health check, whatever address it claims", async () => {
     const app = limitedApp();
-    // As through the host's nginx /health location, which passes a caller's
-    // X-Forwarded-For on unchanged: someone naming another address.
-    for (const path of ["/health", "/health/", "/health", "/health"]) {
+    // As through the host's nginx `location /health`, a prefix location that
+    // passes a caller's X-Forwarded-For on unchanged for every path it
+    // matches: someone naming another address.
+    for (const [path, status] of [
+      ["/health", 200],
+      ["/health/", 200],
+      ["/health?probe=1", 200],
+      ["/healthz", 404],
+      ["/health/x", 404],
+      ["/health.json", 404],
+    ] as const) {
       const res = await request(app).get(path).set("X-Forwarded-For", "198.51.100.3");
-      expect(res.status).toBe(200);
+      expect(res.status).toBe(status);
       expect(res.headers["ratelimit-remaining"]).toBeUndefined();
     }
     // That address still has its whole allowance.

@@ -19,9 +19,16 @@ server {
     add_header Referrer-Policy "strict-origin-when-cross-origin" always;
 
     # Health check endpoint - proxy to API service
-    location /health {
+    # Exact match, and the client's address forwarded as everywhere else: a
+    # prefix location passed a caller's own X-Forwarded-For to the API for
+    # /healthz, /health/x and so on.
+    location = /health {
         limit_req zone=timetrack_api burst=10 nodelay;
         proxy_pass http://localhost:3011/health;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
         access_log off;
     }
 
@@ -179,9 +186,16 @@ server {
     add_header X-Environment "staging" always;
 
     # Health check endpoint - proxy to staging API service
-    location /health {
+    # Exact match, and the client's address forwarded as everywhere else: a
+    # prefix location passed a caller's own X-Forwarded-For to the API for
+    # /healthz, /health/x and so on.
+    location = /health {
         limit_req zone=timetrack_api burst=10 nodelay;
         proxy_pass http://localhost:3021/health;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
         access_log off;
     }
 

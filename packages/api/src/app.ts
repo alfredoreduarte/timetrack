@@ -280,11 +280,14 @@ export function createApp() {
       if (auth && AUTH_BEARER_SHAPE.test(auth)) {
         return true;
       }
-      // The health check isn't counted: Docker, the deploys and uptime
-      // monitors poll it, and the host's nginx proxies it without setting
-      // X-Forwarded-For, so a caller's own header becomes req.ip there and
-      // counting it would let anyone spend another address's allowance.
-      if (/^\/health\/?$/.test(req.path)) {
+      // Nothing under /health is counted. Docker, the deploys and uptime
+      // monitors poll the health check, and the host's nginx proxies every
+      // path starting with /health (a prefix location) without setting
+      // X-Forwarded-For, so there a caller's own header becomes req.ip:
+      // counting /healthz or /health/x would let anyone spend another
+      // address's allowance. GET /health is the only route among them; the
+      // rest are 404s either way.
+      if (req.path.startsWith("/health")) {
         return true;
       }
       return false;

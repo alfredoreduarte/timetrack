@@ -221,6 +221,18 @@ to do at any time.
   uses its local socket only), but if it ever did, anyone could run
   containers as root on the droplet. Remove the rules:
   `ufw delete allow 2375/tcp && ufw delete allow 2376/tcp`.
+- **Host nginx `/health`:** in `/etc/nginx/sites-available/timetrack`, the
+  two `location /health {` blocks (`track.alfredo.re` and
+  `staging.track.alfredo.re`) are prefix matches that set no forwarding
+  headers, so for `/healthz`, `/health/x` and the like a caller's own
+  `X-Forwarded-For` reaches the API. The API no longer rate-limits anything
+  under `/health`, so this can't be abused, but its logs see whatever
+  address the caller claims. Make each block match `nginx-host-config.example`:
+  `location = /health {` plus the four `proxy_set_header` lines, then
+  `nginx -t && systemctl reload nginx`. **Check:**
+  `curl -s https://track.alfredo.re/health` still answers `{"status":"OK",...}`,
+  and `https://track.alfredo.re/healthz` is the site's own page, not the API's
+  `{"error":...}`.
 - **Disk:** the deploys' first cleanup step ("Freeing disk space") runs
   `docker system prune -af --volumes --filter "until=24h"`, which Docker
   refuses (`The "until" filter is not supported with "--volumes"`), so old
