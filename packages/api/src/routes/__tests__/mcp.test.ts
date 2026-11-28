@@ -1,6 +1,7 @@
 import { prisma } from "../../utils/database";
 import { api, resetDb, createUser, createApiKey, createProject, disconnect } from "../../test/helpers";
 import { logger } from "../../utils/logger";
+import * as timers from "../../services/timers";
 
 beforeEach(resetDb);
 afterAll(disconnect);
@@ -154,21 +155,44 @@ describe("remote MCP endpoint", () => {
 });
 
 describe("MCP tool arguments with characters no id has", () => {
-  it("answers as the caller's error, without logging a server fault", async () => {
+  it("are not found, before any query, whichever kind of id they are", async () => {
     const { user } = await createUser();
     const key = await createApiKey(user.id, { name: "Claude Code" });
     const logged = jest.spyOn(logger, "error");
     try {
-      for (const [name, args] of [
-        ["stop_timer", { timerId: "\u0000" }],
-        ["list_entries", { projectId: "\u0000" }],
+      for (const [name, args, what] of [
+        ["stop_timer", { timerId: "\u0000" }, "Timer"],
+        ["get_timer", { timerId: "\uD800" }, "Timer"],
+        ["stop_timer", { timerId: "a\uDC00" }, "Timer"],
+        ["list_entries", { projectId: "\u0000" }, "Project"], // optional id
+        ["list_entries", { projectId: "\uD800" }, "Project"],
+        ["delete_entry", { entryId: "\uD800" }, "Time entry"],
+        ["start_timer", { description: "x", projectId: "\uD800" }, "Project"],
+        ["update_timer", { timerId: "abc", projectId: "\u0000" }, "Project"], // clearable id
+        ["bulk_update_entries", { entryIds: ["ok", "\uD800"], description: "x" }, "Time entry"],
       ] as const) {
         const res = await call(key.auth, name, args);
-        expect([name, res.isError, res.text]).toEqual([name, true, "Error: The request contains characters that can't be stored"]);
+        expect([name, res.isError, res.text.includes(`${what} not found`)]).toEqual([name, true, true]);
       }
       expect(logged.mock.calls.filter((args) => String(args[0]) === "MCP tool failed")).toEqual([]);
     } finally {
       logged.mockRestore();
+    }
+  });
+
+  it("report text the database refuses as the caller's error, not an internal one", async () => {
+    const { user } = await createUser();
+    const key = await createApiKey(user.id, { name: "Claude Code" });
+    // A real refusal (Postgres 22021), from wherever such text could still get through.
+    const refusal = await prisma.timer.findFirst({ where: { id: "a\u0000b" } }).catch((e: unknown) => e);
+    jest.spyOn(timers, "getTimerDetail").mockRejectedValueOnce(refusal);
+    const logged = jest.spyOn(logger, "error");
+    try {
+      const res = await call(key.auth, "get_timer", { timerId: "abc" });
+      expect([res.isError, res.text]).toEqual([true, "Error: The request contains characters that can't be stored"]);
+      expect(logged.mock.calls.filter((args) => String(args[0]) === "MCP tool failed")).toEqual([]);
+    } finally {
+      jest.restoreAllMocks();
     }
   });
 });

@@ -10,11 +10,14 @@ export interface AppError extends Error {
 }
 
 /**
- * Postgres's "invalid byte sequence" (22021), e.g. a NUL in an id or a
- * query value: the request's text is at fault, not the server.
+ * Text the database can't take, so the request is at fault, not the server:
+ * Postgres's "invalid byte sequence" (22021) for a NUL, or Prisma's own
+ * refusal of an unpaired surrogate before the query is sent.
  */
 export const isUnstorableTextError = (e: unknown): boolean =>
-  e instanceof Error && e.name.startsWith("PrismaClient") && /\b22021\b|invalid byte sequence for encoding/.test(e.message);
+  e instanceof Error &&
+  e.name.startsWith("PrismaClient") &&
+  /\b22021\b|invalid byte sequence for encoding|surrogate in hex escape|unexpected end of hex escape/.test(e.message);
 export const UNSTORABLE_TEXT = "The request contains characters that can't be stored";
 
 /** Share link URLs carry their token; logs keep only its first characters. */

@@ -4,6 +4,7 @@ import { prisma } from "../utils/database";
 import { AppError, isUnstorableTextError, UNSTORABLE_TEXT } from "../middleware/errorHandler";
 import { logger } from "../utils/logger";
 import { ServiceContext } from "../services/context";
+import { hasBadChars } from "../services/text";
 import {
   addTimerNote,
   getTimerDetail,
@@ -87,7 +88,10 @@ const iso = z
   .string()
   .refine((v) => ISO_RE.test(v) && !Number.isNaN(Date.parse(v)), "must be an ISO 8601 date or timestamp")
   .describe("ISO 8601 timestamp, e.g. 2026-03-02T15:04:05Z");
-const id = (what: string) => z.string().min(1).describe(`${what} id`);
+// No id has a control character or an unpaired surrogate (and the database
+// can't take one as a parameter): such an id is "not found", before any query.
+const anId = (what: string, base = z.string()) => base.refine((v) => !hasBadChars(v), `${what} not found`);
+const id = (what: string) => anId(what, z.string().min(1)).describe(`${what} id`);
 /** Optional timestamp; "" (agents' "none") means omitted, i.e. now. */
 const optIso = (description?: string) => {
   const schema = z.preprocess((v) => (v === "" ? undefined : v), iso.optional());
@@ -95,8 +99,7 @@ const optIso = (description?: string) => {
 };
 /** Optional id; agents often send "" for "none", which means omitted. */
 const optId = (what: string) =>
-  z
-    .string()
+  anId(what)
     .optional()
     .transform((v) => (v === "" ? undefined : v))
     .describe(`${what} id`);
@@ -106,6 +109,7 @@ const clearableId = (what: string) =>
     .string()
     .nullable()
     .optional()
+    .refine((v) => v == null || !hasBadChars(v), `${what} not found`)
     .transform((v) => (v === "" ? undefined : v))
     .describe(`${what} id, or null to clear`);
 
@@ -556,7 +560,7 @@ export function buildMcpServer(ctx: ServiceContext): McpServer {
     {
       description: "Apply the same change (project, task, description, AI flag) to up to 500 entries atomically.",
       inputSchema: {
-        entryIds: z.array(z.string()).min(1).max(500),
+        entryIds: z.array(anId("Time entry")).min(1).max(500),
         description: z.string().nullable().optional(),
         projectId: clearableId("Project"),
         taskId: clearableId("Task"),
