@@ -167,7 +167,14 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
   if (dueDays !== null && (!Number.isInteger(dueDays) || dueDays < 0 || dueDays > 365)) {
     throw createError("dueDays must be a whole number of days between 0 and 365", 400);
   }
-  const customNumber = input.number == null ? null : sanitizeString(wellFormed(input.number));
+  // A number is printed and must be told apart from the others: letters,
+  // digits, punctuation, symbols and spaces only (an invisible or control
+  // character would make "INV-0001" and a look-alike two numbers), compared
+  // in one form (NFKC).
+  const customNumber = input.number == null ? null : sanitizeString(wellFormed(input.number)).normalize("NFKC").trim();
+  if (customNumber !== null && customNumber.length > 0 && !/^[\p{L}\p{N}\p{P}\p{S}\p{Zs}]+$/u.test(customNumber)) {
+    throw createError("number can only have letters, digits, punctuation, symbols and spaces", 400);
+  }
   if (customNumber !== null && (customNumber.length === 0 || customNumber.length > 40)) {
     throw createError("number must be 1 to 40 characters", 400);
   }
