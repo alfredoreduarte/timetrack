@@ -15,6 +15,7 @@ export interface PlanLimits {
   historyDays: number | null;
   shareLinks: boolean;
   aiCostLines: boolean;
+  invoices: boolean;
 }
 
 export const FREE_LIMITS: PlanLimits = {
@@ -22,12 +23,14 @@ export const FREE_LIMITS: PlanLimits = {
   historyDays: 14,
   shareLinks: false,
   aiCostLines: false,
+  invoices: false,
 };
 export const PRO_LIMITS: PlanLimits = {
   maxRunningAgentTimers: null,
   historyDays: null,
   shareLinks: true,
   aiCostLines: true,
+  invoices: true,
 };
 
 export const TRIAL_DAYS = 14;

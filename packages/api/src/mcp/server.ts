@@ -27,6 +27,7 @@ import {
 import { buildTimesheet, parseRangeDate, resolveTimezone } from "../services/timesheets";
 import { timesheetToMarkdown } from "../billing/render";
 import { createShareLink, listShareLinks, revokeShareLink } from "../services/shareLinks";
+import { createInvoice, invoiceUrl, listInvoices, updateInvoice, INVOICE_STATUSES } from "../services/invoices";
 import { recordTimerUsage } from "../services/timers";
 import { getEntitlements } from "../services/entitlements";
 import {
@@ -49,6 +50,7 @@ Guidance:
 - Otherwise call start_timer when you begin billable work and pass a stable sessionKey (any id unique to your session) so retries never create duplicates. Call pause_timer while you wait on the human and resume_timer when work continues (start_timer with the same sessionKey also resumes it); stop_timer when the work is done.
 - Assign work to the right client project (list_projects). If the repository has no project, ask the user or use update_timer once they tell you — TimeTrack remembers a repo by its git remote.
 - Log what you accomplished with add_note; these notes become timesheet lines the client reads, so write them for a client.
+- To bill a client, create_invoice for their project and period. It refuses a period an earlier invoice already bills; tell the user instead of forcing it with allowOverlap unless they confirm.
 - Times are ISO 8601. Never invent times in the future.`;
 
 type ToolResult = { content: Array<{ type: "text"; text: string }>; isError?: boolean };
@@ -659,6 +661,75 @@ export function buildMcpServer(ctx: ServiceContext): McpServer {
       run(async () => {
         await revokeShareLink(ctx, shareLinkId);
         return { revoked: true };
+      })
+  );
+
+  register(
+    "create_invoice",
+    {
+      description:
+        "Issue an invoice for one client project's billed time in a period (Pro). The lines and totals are copied as of now, numbered in order (INV-0001…), due in 14 days unless dueDays says otherwise. Returns its number, total and a link to view or print it. Fails when an earlier invoice for the project covers part of the period, unless allowOverlap is true.",
+      inputSchema: {
+        projectId: id("Project"),
+        startDate: iso.describe("YYYY-MM-DD (start of that local day) or a timestamp with a zone"),
+        endDate: iso.describe("YYYY-MM-DD (end of that local day) or a timestamp with a zone"),
+        timezone: z.string().optional(),
+        dueDays: z.number().int().min(0).max(365).optional().describe("Days until due; 0 = on receipt"),
+        number: z.string().optional().describe("Only to override the next INV-0000 number"),
+        memo: z.string().optional().describe("Shown on the invoice, e.g. payment terms or thanks"),
+        allowOverlap: z.boolean().optional().describe("Bill again time an earlier invoice already covers; only when the user asks"),
+      },
+    },
+    (args) =>
+      run(async () => {
+        const tz = resolveTimezone(args.timezone);
+        const invoice = await createInvoice(ctx, {
+          ...args,
+          timezone: tz,
+          startDate: parseRangeDate(args.startDate, tz, "start").toISOString(),
+          endDate: parseRangeDate(args.endDate, tz, "end").toISOString(),
+        });
+        return {
+          invoice: {
+            id: invoice.id,
+            number: invoice.number,
+            projectName: invoice.projectName,
+            issueDate: invoice.issueDate,
+            dueDate: invoice.dueDate,
+            currency: invoice.currency,
+            total: invoice.total,
+            billedSeconds: invoice.billedSeconds,
+            lines: Array.isArray(invoice.lines) ? invoice.lines.length : 0,
+          },
+          url: invoiceUrl(invoice.id),
+        };
+      })
+  );
+
+  register(
+    "list_invoices",
+    {
+      description: "List issued invoices, newest first: number, client, period, total and status (issued, paid or void).",
+      inputSchema: { projectId: optId("Project") },
+      annotations: { readOnlyHint: true },
+    },
+    ({ projectId }) => run(async () => ({ invoices: await listInvoices(ctx, { projectId }) }))
+  );
+
+  register(
+    "update_invoice",
+    {
+      description: "Mark an invoice paid, issued (unpaid) again or void, or change its memo. Its lines and totals never change.",
+      inputSchema: {
+        invoiceId: id("Invoice"),
+        status: z.enum(INVOICE_STATUSES).optional(),
+        memo: z.string().nullable().optional(),
+      },
+    },
+    ({ invoiceId, status, memo }) =>
+      run(async () => {
+        const invoice = await updateInvoice(ctx, invoiceId, { status, memo });
+        return { invoice: { id: invoice.id, number: invoice.number, status: invoice.status, paidAt: invoice.paidAt, notes: invoice.notes } };
       })
   );
 

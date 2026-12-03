@@ -1,0 +1,135 @@
+import express from "express";
+import { z } from "zod";
+import { asyncHandler } from "../middleware/errorHandler";
+import { authenticate, AuthenticatedRequest } from "../middleware/auth";
+import { contextFromRequest } from "../services/context";
+import {
+  createInvoice,
+  deleteInvoice,
+  getInvoice,
+  getInvoiceSettings,
+  INVOICE_STATUSES,
+  listInvoices,
+  updateInvoice,
+  updateInvoiceSettings,
+} from "../services/invoices";
+
+const isoDate = z.string().datetime({ offset: true });
+
+const createSchema = z
+  .object({
+    projectId: z.string().min(1).max(100),
+    startDate: isoDate,
+    endDate: isoDate,
+    timezone: z.string().max(100).optional(),
+    dueDays: z.number().int().min(0).max(365).nullable().optional(),
+    number: z.string().max(200).nullable().optional(),
+    memo: z.string().max(20_000).nullable().optional(),
+    allowOverlap: z.boolean().optional(),
+  })
+  .strict();
+
+const updateSchema = z
+  .object({
+    status: z.enum(INVOICE_STATUSES).optional(),
+    memo: z.string().max(20_000).nullable().optional(),
+  })
+  .strict();
+
+const settingsSchema = z
+  .object({
+    invoiceDetails: z.string().max(20_000).nullable().optional(),
+  })
+  .strict();
+
+const router = express.Router();
+router.use(authenticate);
+
+/**
+ * @swagger
+ * /invoices:
+ *   get:
+ *     summary: List invoices, newest first (optionally one project's)
+ *     tags: [Invoices]
+ *   post:
+ *     summary: Issue an invoice for one project's billed time in a period (Pro)
+ *     description: |
+ *       The lines, totals and both addresses are copied when the invoice is
+ *       issued: later edits never change it. 409 invoice_overlap when another
+ *       invoice (not void) for the project covers part of the period, unless
+ *       allowOverlap is true; 400 invoice_empty when nothing is billable.
+ *     tags: [Invoices]
+ * /invoices/settings:
+ *   get:
+ *     summary: Who invoices are from, and the next invoice number
+ *     tags: [Invoices]
+ *   put:
+ *     summary: Set who invoices are from (name, address, tax id, payment details)
+ *     tags: [Invoices]
+ * /invoices/{id}:
+ *   get:
+ *     summary: One invoice, as issued
+ *     tags: [Invoices]
+ *   patch:
+ *     summary: Mark an invoice paid, issued again or void, or change its memo
+ *     tags: [Invoices]
+ *   delete:
+ *     summary: Delete an invoice
+ *     tags: [Invoices]
+ */
+router.get(
+  "/",
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const projectId = typeof req.query.projectId === "string" && req.query.projectId ? req.query.projectId : undefined;
+    res.json({ invoices: await listInvoices(contextFromRequest(req), { projectId }) });
+  })
+);
+
+router.post(
+  "/",
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const input = createSchema.parse(req.body);
+    res.status(201).json({ invoice: await createInvoice(contextFromRequest(req), input) });
+  })
+);
+
+// Before /:id, so "settings" isn't taken for an id.
+router.get(
+  "/settings",
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    res.json(await getInvoiceSettings(contextFromRequest(req)));
+  })
+);
+
+router.put(
+  "/settings",
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const input = settingsSchema.parse(req.body);
+    res.json(await updateInvoiceSettings(contextFromRequest(req), input));
+  })
+);
+
+router.get(
+  "/:id",
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    res.json({ invoice: await getInvoice(contextFromRequest(req), req.params.id) });
+  })
+);
+
+router.patch(
+  "/:id",
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const input = updateSchema.parse(req.body);
+    res.json({ invoice: await updateInvoice(contextFromRequest(req), req.params.id, input) });
+  })
+);
+
+router.delete(
+  "/:id",
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    await deleteInvoice(contextFromRequest(req), req.params.id);
+    res.status(204).end();
+  })
+);
+
+export default router;

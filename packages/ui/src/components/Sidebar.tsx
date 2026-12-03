@@ -12,6 +12,7 @@ import {
   DocumentTextIcon,
   SparklesIcon,
   CreditCardIcon,
+  BanknotesIcon,
 } from "@heroicons/react/24/outline";
 
 const navigation = [
@@ -19,6 +20,7 @@ const navigation = [
   { name: "Projects", href: "/projects", icon: FolderIcon, shortcutHint: ["P"] },
   { name: "Time Entries", href: "/time-entries", icon: ClockIcon, shortcutHint: ["T"] },
   { name: "Timesheet", href: "/timesheet", icon: DocumentTextIcon, shortcutHint: undefined },
+  { name: "Invoices", href: "/invoices", icon: BanknotesIcon, shortcutHint: undefined },
   { name: "Reports", href: "/reports", icon: ChartBarIcon, shortcutHint: ["R"] },
   { name: "Agents", href: "/integrations", icon: SparklesIcon, shortcutHint: undefined },
   { name: "Billing", href: "/billing", icon: CreditCardIcon, shortcutHint: undefined },

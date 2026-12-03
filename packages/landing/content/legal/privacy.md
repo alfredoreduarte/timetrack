@@ -1,7 +1,7 @@
 ---
 title: "Privacy Policy"
 description: "What Trackr collects, why, who processes it, how long it's kept and how to delete it. Never your prompts or code."
-updated: "November 27, 2026"
+updated: "December 3, 2026"
 ---
 
 Trackr is a time tracker for developers who work with AI agents. This policy explains what we collect, why, and what you can do about it. The short version: we keep what's needed to track and bill your time, we never receive your prompts or code, we don't sell or share your data for advertising, and you can delete everything yourself.
@@ -11,6 +11,8 @@ Trackr is a time tracker for developers who work with AI agents. This policy exp
 **Your account.** Your name, email address and a hashed password (we can't read it). Your preferences, such as your default rate, currency and idle timeout.
 
 **Your time data.** Projects, tasks, rates, time entries, timers and their segments, and the notes you or your agents add. This is the core of the service.
+
+**Invoices.** The details you put on them (your name or business, address, tax id and payment instructions, and your clients' billing details) and the invoices you issue, each a copy of its lines and totals as issued.
 
 **What the Claude Code plugin and agents send.** With each event of an agent session: the session id, the event name (session started, activity, session ended), how the session was opened (new, resumed, cleared or compacted), the working folder path, and the repo's git remote URL (with any credentials stripped) and branch. The importer adds message timestamps and token counts per model, so time and API-equivalent cost can be calculated. **We never receive your prompts, the agent's replies, tool input or output, or the contents of your files.**
 
@@ -45,7 +47,7 @@ We share data otherwise only when the law requires it, or to protect the rights 
 
 ## How long we keep it
 
-We keep your data while your account exists. When you delete your account from **Settings**, your projects, entries, timers, notes, API keys, share links and account details are deleted right away, and your Stripe customer record is deleted, which cancels any subscription. Copies of the database made before software updates can still contain deleted data for up to 90 days, after which they're deleted. Server logs, which include IP addresses, are rotated, so older entries are deleted as new ones are written.
+We keep your data while your account exists. When you delete your account from **Settings**, your projects, entries, timers, notes, invoices, API keys, share links and account details are deleted right away, and your Stripe customer record is deleted, which cancels any subscription. Copies of the database made before software updates can still contain deleted data for up to 90 days, after which they're deleted. Server logs, which include IP addresses, are rotated, so older entries are deleted as new ones are written.
 
 ## Your rights
 

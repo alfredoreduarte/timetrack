@@ -23,6 +23,8 @@ import Settings from "./pages/Settings";
 import Timesheet from "./pages/Timesheet";
 import Billing from "./pages/Billing";
 import Integrations from "./pages/Integrations";
+import Invoices from "./pages/Invoices";
+import Invoice from "./pages/Invoice";
 import PublicTimesheet from "./pages/PublicTimesheet";
 import ApiTest from "./pages/ApiTest";
 import LoadingSpinner from "./components/LoadingSpinner";
@@ -271,6 +273,8 @@ function AppContent() {
           <Route path="reports" element={<Reports />} />
           <Route path="settings" element={<Settings />} />
           <Route path="timesheet" element={<Timesheet />} />
+          <Route path="invoices" element={<Invoices />} />
+          <Route path="invoices/:invoiceId" element={<Invoice />} />
           <Route path="billing" element={<Billing />} />
           <Route path="integrations" element={<Integrations />} />
           {(import.meta as any).env.DEV && <Route path="api-test" element={<ApiTest />} />}
@@ -291,7 +295,7 @@ function App() {
 
   // Otherwise, render the browser interface
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className="min-h-screen bg-gray-50 print:min-h-0 print:bg-white">
       <AppContent />
     </div>
   );

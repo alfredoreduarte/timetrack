@@ -18,6 +18,8 @@ export interface Project {
   agentHourlyRate?: number | null;
   includeAiCosts?: boolean;
   aiCostMarkupPercent?: number;
+  /** Who invoices for this client are addressed to (multi-line). */
+  billTo?: string | null;
 }
 
 export interface Task {

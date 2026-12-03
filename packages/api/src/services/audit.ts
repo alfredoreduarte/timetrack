@@ -4,7 +4,7 @@ import { ServiceContext } from "./context";
 
 type Db = TxClient | typeof prisma;
 
-export type AuditEntityType = "time_entry" | "timer" | "project" | "share_link";
+export type AuditEntityType = "time_entry" | "timer" | "project" | "share_link" | "invoice";
 
 export type FieldChange = { from: unknown; to: unknown };
 export type AuditChanges = Record<string, FieldChange>;
