@@ -25,6 +25,9 @@ if [ "$AGENT" = codex ] && [ -f "$HERE/api-url" ]; then
 fi
 API="${CLAUDE_PLUGIN_OPTION_API_URL:-${TIMETRACK_API_URL:-${SAVED_API:-https://api.track.alfredo.re}}}"
 API="${API%/}"
+# The key goes with every request: a URL typed without a scheme is https,
+# never curl's plain-http default.
+case "$API" in http://*|https://*) ;; *) API="https://$API" ;; esac
 KEY="${CLAUDE_PLUGIN_OPTION_API_KEY:-${TIMETRACK_API_KEY:-}}"
 [ -n "$KEY" ] || exit 0
 # TimeTrack keys are tt_ plus hex; anything else is a typo (and would break

@@ -122,6 +122,12 @@ else
   API_DEFAULT=1
 fi
 API="${API%/}"
+# Saved for the hooks, which send the key with every request: never without
+# a scheme (curl would use plain http).
+case "$API" in
+  http://*|https://*) ;;
+  *) fail "TIMETRACK_API_URL must start with https:// (got $API). Nothing was changed." ;;
+esac
 # Whether config.toml may define a timetrack MCP server, however it's
 # written (tables, quoted keys, inline tables, dotted keys): it mentions
 # mcp_servers and has a key named timetrack. Used when codex can't be asked,
