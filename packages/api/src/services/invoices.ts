@@ -40,8 +40,11 @@ export const invoiceUrl = (id: string) =>
 /** At most this many rows on one invoice (a row is a day at one rate). */
 const MAX_INVOICE_LINES = 1_000;
 
-/** The form numbers are compared in: look-alikes (full-width, ligatures, Nº/No) are one number. */
-export const numberKey = (number: string) => number.normalize("NFKC");
+/**
+ * The form numbers are compared in: look-alikes (full-width, ligatures,
+ * Nº/No, any dash or minus for "-") are one number.
+ */
+export const numberKey = (number: string) => number.normalize("NFKC").replace(/[\p{Pd}\u2212\u2043\u02D7]/gu, "-");
 /**
  * Letters (with their marks: Devanagari, Thai), digits, punctuation, symbols
  * and spaces; never an invisible character (default-ignorable code points,
