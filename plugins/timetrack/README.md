@@ -66,7 +66,9 @@ The OpenAI Codex CLI runs the same hook script.
    `export TIMETRACK_API_KEY=tt_...` The hook and the MCP server both read
    it from there; the script never writes it anywhere. (Self-hosting? Also
    set `TIMETRACK_API_URL` when you run the script, which saves it for the
-   hooks and later runs.)
+   hooks and later runs. Without it, the script uses the API your existing
+   `timetrack` MCP server points at, and stops, changing nothing, if it
+   can't tell which one that is.)
 2. Run:
 
    ```

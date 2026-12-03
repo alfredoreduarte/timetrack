@@ -175,7 +175,12 @@ if [ "$EVENT" = "SessionStart" ]; then
     # Said where the import's own log goes. This runs from /, so a version
     # manager (asdf, mise, volta) needs a global Node version here.
     mkdir -p "$DATA"
-    printf '%s\n' "Past sessions weren't imported: Node 18 or newer didn't run outside your projects (with asdf, mise or volta, set a global version). Or import them from a project: /timetrack:import in Claude Code, or node '$SCRIPT' --agent $AGENT" >"$DATA/import.log"
+    if [ "$AGENT" = codex ]; then
+      HOW="from a project folder: TIMETRACK_API_URL='$API' CODEX_HOME='$(dirname "$HERE")' node '$SCRIPT' --agent codex"
+    else
+      HOW="from a project: /timetrack:import in Claude Code"
+    fi
+    printf '%s\n' "Past sessions weren't imported: Node 18 or newer didn't run outside your projects (with asdf, mise or volta, set a global version). Or import them $HOW" >"$DATA/import.log"
   elif [ -n "$DATA" ] && [ "$IMPORT" = "true" ] && [ -f "$SCRIPT" ] \
     && [ ! -f "$DATA/history-imported" ]; then
     mkdir -p "$DATA"
