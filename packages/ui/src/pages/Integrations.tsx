@@ -88,9 +88,11 @@ const Integrations: React.FC = () => {
   // Codex sessions on the Codex steps; on Claude Code's, any agent session
   // but Codex's (MCP clients included, as before). Only sessions tracked
   // live say the hooks work: imported past ones (the Codex installer imports
-  // before the hooks are trusted) are counted apart.
+  // before the hooks are trusted) are counted apart, and for Codex only the
+  // hooks' own timers count (a timer the agent starts over MCP doesn't show
+  // the hooks are trusted).
   const mine = (agentTimers ?? []).filter((t) => (agent === "codex" ? t.agent === "codex" : t.agent !== "codex"));
-  const sessions = mine.filter((t) => t.createdVia !== "import");
+  const sessions = mine.filter((t) => (agent === "codex" ? t.createdVia === "codex" : t.createdVia !== "import"));
   const imported = mine.length - sessions.length;
   const connected = sessions.length > 0;
   const keyText = token ?? "tt_your_key";

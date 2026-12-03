@@ -82,8 +82,16 @@ describe("Integrations", () => {
 
   it("shows Codex as connected once a Codex session is tracked", async () => {
     window.history.pushState({}, "", "/integrations?agent=codex");
-    withTimers([timer("t1", "codex"), timer("t2", "claude_code")]);
+    withTimers([{ ...timer("t1", "codex"), createdVia: "codex" }, timer("t2", "claude_code")]);
     renderWithProviders(<Integrations />);
     expect(await screen.findByText(/Connected — 1 Codex session tracked/)).toBeInTheDocument();
+  });
+
+  it("doesn't take a Codex timer started over MCP as the hooks working", async () => {
+    window.history.pushState({}, "", "/integrations?agent=codex");
+    withTimers([{ ...timer("t1", "codex"), createdVia: "mcp" }]);
+    renderWithProviders(<Integrations />);
+    expect(await screen.findByText(/Waiting for your first session… open Codex/)).toBeInTheDocument();
+    expect(screen.queryByText(/Connected/)).not.toBeInTheDocument();
   });
 });
