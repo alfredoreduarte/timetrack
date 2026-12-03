@@ -6,8 +6,9 @@
 #    $CODEX_HOME/timetrack (~/.codex/timetrack), with the importer that
 #    brings in your last 30 days of Codex sessions on the first session
 #    (set TIMETRACK_IMPORT_HISTORY=false to skip that).
-# 2. Adds its entries to $CODEX_HOME/hooks.json, keeping every other hook
-#    there. Running this again replaces TimeTrack's entries, nothing else.
+# 2. Adds its entries to $CODEX_HOME/hooks.json and leaves every other hook
+#    as it is, where it is. Running this again updates TimeTrack's entries
+#    in place and changes nothing else.
 # 3. Registers the TimeTrack MCP server with `codex mcp add`.
 #
 # It never writes your API key anywhere: the hook and the MCP server read
@@ -28,86 +29,120 @@ fail() {
 }
 
 command -v curl >/dev/null 2>&1 || fail "curl is required."
-if command -v node >/dev/null 2>&1; then
-  MERGE=node
-elif command -v python3 >/dev/null 2>&1; then
-  MERGE=python3
-else
-  fail "node or python3 is required to edit $HOOKS."
-fi
+# Tried, not just looked up: a version manager's shim can be on PATH and
+# still fail to run.
+NODE_OK=""
+PYTHON_OK=""
+node -e 0 >/dev/null 2>&1 && NODE_OK=1
+python3 -c 0 >/dev/null 2>&1 && PYTHON_OK=1
+[ -n "$NODE_OK$PYTHON_OK" ] || fail "node or python3 is required to edit $HOOKS."
 
-# 1. The hook script and the history importer it runs on the first session,
-# each checked before it replaces a working one.
+# 1. Download the hook script and the history importer it runs on the first
+# session, and check both. They replace the installed copies only once
+# hooks.json is updated, so a failure leaves the old setup working.
 mkdir -p "$DEST"
+cleanup() { rm -f "$DEST/track.sh.download" "$DEST/import-transcripts.mjs.download"; }
 fetch() { # <path under SOURCE> <file in DEST> <expected first line>
-  TMP="$DEST/$2.download"
-  curl -fsSL "$SOURCE/$1" -o "$TMP" || { rm -f "$TMP"; fail "couldn't download $2."; }
-  if [ "$(head -n 1 "$TMP")" != "$3" ]; then
-    rm -f "$TMP"
-    fail "the downloaded $2 doesn't look right; it was left as it was."
+  curl -fsSL "$SOURCE/$1" -o "$DEST/$2.download" || { cleanup; fail "couldn't download $2; nothing was changed."; }
+  if [ "$(head -n 1 "$DEST/$2.download")" != "$3" ]; then
+    cleanup
+    fail "the downloaded $2 doesn't look right; nothing was changed."
   fi
 }
 fetch hooks/track.sh track.sh "#!/bin/sh"
-sh -n "$TMP" 2>/dev/null || { rm -f "$TMP"; fail "the downloaded track.sh doesn't look right; it was left as it was."; }
-chmod 755 "$TMP"
-mv "$TMP" "$DEST/track.sh"
+sh -n "$DEST/track.sh.download" 2>/dev/null || { cleanup; fail "the downloaded track.sh doesn't look right; nothing was changed."; }
 fetch scripts/import-transcripts.mjs import-transcripts.mjs "#!/usr/bin/env node"
-mv "$TMP" "$DEST/import-transcripts.mjs"
 
-# 2. hooks.json: drop earlier TimeTrack entries (any hook whose command runs
-# timetrack/track.sh), add the current ones, write it back atomically. A
-# file that isn't valid hooks JSON is left alone. The first time an existing
-# file is changed, a copy is kept as hooks.json.before-timetrack.
+# 2. hooks.json. Each TimeTrack handler (a hook whose command runs
+# timetrack/track.sh) is replaced where it is, in its group and position:
+# Codex remembers which hooks you trusted by their position. Events without
+# one get a new group at the end; extra copies are removed. Nothing else
+# moves or changes, and an unchanged file isn't written. A symlinked file is
+# edited where it points, keeping its permissions. A file that isn't hooks
+# JSON is left alone (exit 2). The first time an existing file is changed,
+# the original is kept as hooks.json.before-timetrack.
 merge_node() {
   node - "$HOOKS" "$DEST/track.sh" <<'EOF'
 const fs = require("fs");
+const path = require("path");
 const [file, script] = process.argv.slice(2);
+const refuse = (why) => {
+  console.error(`TimeTrack: ${file} ${why}; nothing was changed.`);
+  process.exit(2);
+};
+let target = file;
+try {
+  target = fs.realpathSync(file);
+} catch {}
+let before = null;
+try {
+  before = fs.readFileSync(target, "utf8");
+} catch (e) {
+  if (e.code !== "ENOENT") refuse("can't be read");
+}
 let config = {};
-if (fs.existsSync(file)) {
+if (before !== null) {
   try {
-    config = JSON.parse(fs.readFileSync(file, "utf8"));
+    config = JSON.parse(before);
   } catch {
-    console.error(`TimeTrack: ${file} isn't valid JSON; fix it and run this again.`);
-    process.exit(2);
+    refuse("isn't valid JSON (fix it and run this again)");
   }
 }
 const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
-if (!isObject(config) || (config.hooks !== undefined && !isObject(config.hooks))) {
-  console.error(`TimeTrack: ${file} doesn't have the hooks.json shape; nothing was changed.`);
-  process.exit(2);
-}
+if (!isObject(config) || (config.hooks !== undefined && !isObject(config.hooks))) refuse("doesn't have the hooks.json shape");
 const quoted = "'" + script.replace(/'/g, "'\\''") + "'";
 const command = `${quoted} codex`;
-const hook = (extra) => ({ type: "command", command, timeout: 5, ...extra });
+const handler = (extra) => ({ type: "command", command, timeout: 5, ...extra });
 const ours = {
-  SessionStart: [{ hooks: [hook({})] }],
-  UserPromptSubmit: [{ hooks: [hook({ async: true })] }],
-  PreToolUse: [{ hooks: [hook({ async: true })] }],
-  PostToolUse: [{ hooks: [hook({ async: true })] }],
-  Stop: [{ hooks: [hook({ async: true })] }],
-  SessionEnd: [{ hooks: [hook({ timeout: 3 })] }],
+  SessionStart: handler({}),
+  UserPromptSubmit: handler({ async: true }),
+  PreToolUse: handler({ async: true }),
+  PostToolUse: handler({ async: true }),
+  Stop: handler({ async: true }),
+  SessionEnd: handler({ timeout: 3 }),
 };
-const isOurs = (group) =>
-  isObject(group) &&
-  Array.isArray(group.hooks) &&
-  group.hooks.some((h) => isObject(h) && typeof h.command === "string" && h.command.includes("timetrack/track.sh"));
+const isOurs = (h) => isObject(h) && typeof h.command === "string" && h.command.includes("timetrack/track.sh");
 const hooks = config.hooks || {};
-for (const event of Object.keys(hooks)) {
-  if (!Array.isArray(hooks[event])) {
-    console.error(`TimeTrack: hooks.${event} in ${file} isn't a list; nothing was changed.`);
-    process.exit(2);
+for (const event of Object.keys(hooks)) if (!Array.isArray(hooks[event])) refuse(`has hooks.${event} that isn't a list`);
+for (const event of new Set([...Object.keys(hooks), ...Object.keys(ours)])) {
+  const groups = hooks[event] || [];
+  const want = Object.prototype.hasOwnProperty.call(ours, event) ? ours[event] : null;
+  let placed = false;
+  const out = [];
+  for (const group of groups) {
+    if (!isObject(group) || !Array.isArray(group.hooks) || !group.hooks.some(isOurs)) {
+      out.push(group);
+      continue;
+    }
+    const kept = [];
+    for (const h of group.hooks) {
+      if (!isOurs(h)) kept.push(h);
+      else if (want && !placed) {
+        kept.push(want);
+        placed = true;
+      }
+    }
+    if (kept.length > 0) out.push({ ...group, hooks: kept });
   }
-  hooks[event] = hooks[event].filter((group) => !isOurs(group));
-  if (hooks[event].length === 0) delete hooks[event];
+  if (want && !placed) out.push({ hooks: [want] });
+  if (out.length > 0 || groups.length === 0) hooks[event] = out;
+  else delete hooks[event];
 }
-for (const [event, groups] of Object.entries(ours)) hooks[event] = [...(hooks[event] || []), ...groups];
 config.hooks = hooks;
-const before = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
 const after = JSON.stringify(config, null, 2) + "\n";
 if (before === after) process.exit(0);
-if (before !== null && !fs.existsSync(`${file}.before-timetrack`)) fs.writeFileSync(`${file}.before-timetrack`, before);
-fs.writeFileSync(`${file}.timetrack-tmp`, after);
-fs.renameSync(`${file}.timetrack-tmp`, file);
+let mode = 0o644;
+try {
+  mode = fs.statSync(target).mode & 0o777;
+} catch {}
+if (before !== null && !fs.existsSync(`${file}.before-timetrack`)) {
+  fs.writeFileSync(`${file}.before-timetrack`, before);
+  fs.chmodSync(`${file}.before-timetrack`, mode);
+}
+const tmp = path.join(path.dirname(target), `.${path.basename(target)}.timetrack-tmp`);
+fs.writeFileSync(tmp, after);
+fs.chmodSync(tmp, mode);
+fs.renameSync(tmp, target);
 EOF
 }
 
@@ -115,63 +150,108 @@ merge_python3() {
   python3 - "$HOOKS" "$DEST/track.sh" <<'EOF'
 import json, os, sys
 file, script = sys.argv[1], sys.argv[2]
-config = {}
-if os.path.exists(file):
-    try:
-        with open(file, encoding="utf-8") as f:
-            config = json.load(f)
-    except ValueError:
-        print(f"TimeTrack: {file} isn't valid JSON; fix it and run this again.", file=sys.stderr)
-        sys.exit(2)
-if not isinstance(config, dict) or ("hooks" in config and not isinstance(config["hooks"], dict)):
-    print(f"TimeTrack: {file} doesn't have the hooks.json shape; nothing was changed.", file=sys.stderr)
+def refuse(why):
+    print(f"TimeTrack: {file} {why}; nothing was changed.", file=sys.stderr)
     sys.exit(2)
+target = os.path.realpath(file)
+before = None
+try:
+    with open(target, encoding="utf-8") as f:
+        before = f.read()
+except FileNotFoundError:
+    pass
+except OSError:
+    refuse("can't be read")
+config = {}
+if before is not None:
+    try:
+        config = json.loads(before)
+    except ValueError:
+        refuse("isn't valid JSON (fix it and run this again)")
+if not isinstance(config, dict) or ("hooks" in config and not isinstance(config["hooks"], dict)):
+    refuse("doesn't have the hooks.json shape")
 quoted = "'" + script.replace("'", "'\\''") + "'"
 command = f"{quoted} codex"
-def hook(**extra):
+def handler(**extra):
     return {"type": "command", "command": command, "timeout": 5, **extra}
 ours = {
-    "SessionStart": [{"hooks": [hook()]}],
-    "UserPromptSubmit": [{"hooks": [hook(**{"async": True})]}],
-    "PreToolUse": [{"hooks": [hook(**{"async": True})]}],
-    "PostToolUse": [{"hooks": [hook(**{"async": True})]}],
-    "Stop": [{"hooks": [hook(**{"async": True})]}],
-    "SessionEnd": [{"hooks": [hook(timeout=3)]}],
+    "SessionStart": handler(),
+    "UserPromptSubmit": handler(**{"async": True}),
+    "PreToolUse": handler(**{"async": True}),
+    "PostToolUse": handler(**{"async": True}),
+    "Stop": handler(**{"async": True}),
+    "SessionEnd": handler(timeout=3),
 }
-def is_ours(group):
-    return (
-        isinstance(group, dict)
-        and isinstance(group.get("hooks"), list)
-        and any(isinstance(h, dict) and isinstance(h.get("command"), str) and "timetrack/track.sh" in h["command"] for h in group["hooks"])
-    )
+def is_ours(h):
+    return isinstance(h, dict) and isinstance(h.get("command"), str) and "timetrack/track.sh" in h["command"]
 hooks = config.get("hooks") or {}
-for event in list(hooks):
+for event in hooks:
     if not isinstance(hooks[event], list):
-        print(f"TimeTrack: hooks.{event} in {file} isn't a list; nothing was changed.", file=sys.stderr)
-        sys.exit(2)
-    hooks[event] = [g for g in hooks[event] if not is_ours(g)]
-    if not hooks[event]:
+        refuse(f"has hooks.{event} that isn't a list")
+for event in list(dict.fromkeys([*hooks, *ours])):
+    groups = hooks.get(event, [])
+    want = ours.get(event)
+    placed = False
+    out = []
+    for group in groups:
+        if not isinstance(group, dict) or not isinstance(group.get("hooks"), list) or not any(is_ours(h) for h in group["hooks"]):
+            out.append(group)
+            continue
+        kept = []
+        for h in group["hooks"]:
+            if not is_ours(h):
+                kept.append(h)
+            elif want is not None and not placed:
+                kept.append(want)
+                placed = True
+        if kept:
+            out.append({**group, "hooks": kept})
+    if want is not None and not placed:
+        out.append({"hooks": [want]})
+    if out or not groups:
+        hooks[event] = out
+    else:
         del hooks[event]
-for event, groups in ours.items():
-    hooks[event] = hooks.get(event, []) + groups
 config["hooks"] = hooks
-before = None
-if os.path.exists(file):
-    with open(file, encoding="utf-8") as f:
-        before = f.read()
 after = json.dumps(config, indent=2, ensure_ascii=False) + "\n"
 if before == after:
     sys.exit(0)
+try:
+    mode = os.stat(target).st_mode & 0o777
+except OSError:
+    mode = 0o644
 if before is not None and not os.path.exists(file + ".before-timetrack"):
     with open(file + ".before-timetrack", "w", encoding="utf-8") as f:
         f.write(before)
-with open(file + ".timetrack-tmp", "w", encoding="utf-8") as f:
+    os.chmod(file + ".before-timetrack", mode)
+tmp = os.path.join(os.path.dirname(target), "." + os.path.basename(target) + ".timetrack-tmp")
+with open(tmp, "w", encoding="utf-8") as f:
     f.write(after)
-os.replace(file + ".timetrack-tmp", file)
+os.chmod(tmp, mode)
+os.replace(tmp, target)
 EOF
 }
 
-"merge_$MERGE" || exit 1
+# node first; python3 when node can't do it for any reason but a refusal.
+merge() {
+  if [ -n "$NODE_OK" ]; then
+    if merge_node; then return 0; else status=$?; fi
+    [ "$status" -eq 2 ] && return 2
+  fi
+  if [ -n "$PYTHON_OK" ]; then
+    if merge_python3; then return 0; else return $?; fi
+  fi
+  return 1
+}
+if merge; then :; else
+  status=$?
+  cleanup
+  [ "$status" -eq 2 ] || printf "TimeTrack: couldn't update %s; nothing was changed.\n" "$HOOKS" >&2
+  exit 1
+fi
+chmod 755 "$DEST/track.sh.download"
+mv "$DEST/track.sh.download" "$DEST/track.sh"
+mv "$DEST/import-transcripts.mjs.download" "$DEST/import-transcripts.mjs"
 
 # 3. The MCP server, unless one named timetrack is already there.
 MCP_CMD="codex mcp add timetrack --url $API/mcp --bearer-token-env-var TIMETRACK_API_KEY"
