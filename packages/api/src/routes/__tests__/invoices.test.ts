@@ -117,6 +117,20 @@ describe("POST /invoices", () => {
     expect(b.body.invoice.number).toBe("चालान-1");
   });
 
+  it("counts any dash as a hyphen, for typed and default numbers alike", async () => {
+    const { auth, acme, globex, user } = await seed();
+    // Typed with a non-breaking hyphen: the next default number skips it.
+    expect((await issue(auth, { projectId: acme.id, ...WEEK, number: "INV\u20110001" })).status).toBe(201);
+    const next = await issue(auth, { projectId: globex.id, ...WEEK });
+    expect(next.status).toBe(201);
+    expect(next.body.invoice.number).toBe("INV-0002");
+    // And the plain one (or a minus sign) is taken.
+    const p = await createProject(user.id, { name: "Third", hourlyRate: 50 });
+    await prisma.timeEntry.create({ data: { userId: user.id, projectId: p.id, startTime: new Date(D(5, 9)), endTime: new Date(D(5, 10)), duration: 3600, isRunning: false, hourlyRateSnapshot: 50 } });
+    expect((await issue(auth, { projectId: p.id, ...WEEK, number: "INV-0001" })).status).toBe(409);
+    expect((await issue(auth, { projectId: p.id, ...WEEK, number: "INV\u22120002" })).status).toBe(409);
+  });
+
   it("refuses an invoice of more than 1,000 rows", async () => {
     const { user, auth } = await seed();
     const p = await createProject(user.id, { name: "Rates", hourlyRate: 1 });
