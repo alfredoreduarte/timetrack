@@ -72,7 +72,7 @@ A TIMER is one unit of work (usually one agent session); each running stretch is
 - Otherwise call start_timer when you begin billable work, with a stable sessionKey. Call pause_timer while you wait on the human and resume_timer when work continues; stop_timer when the work is done.
 - Assign work to the right client project (list_projects); if the repository has no project, ask the user.
 - Log what you accomplished with add_note, written for the client.
-- To bill a client, create_invoice for their project and period. If earlier invoices bill only its start, it says where they stop and continue: true bills from there. Tell the user which period you billed, and never use allowOverlap (billing time twice) unless they confirm. Invoices bill time only: AI usage a project passes through stays on its timesheet, so say so and offer a share link for it.
+- To bill a client, create_invoice for their project and period. If earlier invoices bill only its start, it says where they stop and continue: true bills from there. Tell the user which period you billed, and never use allowOverlap (billing time twice) unless they confirm. If some of the time has no rate, it fails and says how many hours: tell the user how to fix it (a flat agent rate on the project, or moving the entries to a project or task with a rate) and use allowUnrated (billing those hours at no charge) only if they agree. Invoices bill time only: AI usage a project passes through stays on its timesheet, so say so and offer a share link for it.
 - Times are ISO 8601. Never invent times in the future.`;
 
 const errorResult = (e: unknown) => ({

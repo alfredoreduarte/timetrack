@@ -58,7 +58,7 @@ Guidance:
 - Otherwise call start_timer when you begin billable work and pass a stable sessionKey (any id unique to your session) so retries never create duplicates. Call pause_timer while you wait on the human and resume_timer when work continues (start_timer with the same sessionKey also resumes it); stop_timer when the work is done.
 - Assign work to the right client project (list_projects). If the repository has no project, ask the user or use update_timer once they tell you — TimeTrack remembers a repo by its git remote.
 - Log what you accomplished with add_note; these notes become timesheet lines the client reads, so write them for a client.
-- To bill a client, create_invoice for their project and period. If an earlier invoice already bills part of it, it fails and says so; when earlier invoices bill only its start, it says where they stop and continue: true bills from there. Tell the user which period you billed, and never use allowOverlap (billing time twice) unless they confirm. Invoices bill time only: AI usage a project passes through stays on its timesheet, so say so and offer a share link for it.
+- To bill a client, create_invoice for their project and period. If an earlier invoice already bills part of it, it fails and says so; when earlier invoices bill only its start, it says where they stop and continue: true bills from there. Tell the user which period you billed, and never use allowOverlap (billing time twice) unless they confirm. If some of the time has no rate, it fails and says how many hours: tell the user how to fix it (a flat agent rate on the project, or moving the entries to a project or task with a rate) and use allowUnrated (billing those hours at no charge) only if they agree. Invoices bill time only: AI usage a project passes through stays on its timesheet, so say so and offer a share link for it.
 - Times are ISO 8601. Never invent times in the future.`;
 
 type ToolResult = { content: Array<{ type: "text"; text: string }>; isError?: boolean };
@@ -676,7 +676,7 @@ export function buildMcpServer(ctx: ServiceContext): McpServer {
     "create_invoice",
     {
       description:
-        "Issue an invoice for one client project's billed time in a period (Pro). The lines and totals are copied as of now, numbered in order (INV-0001…), due in 14 days unless dueDays says otherwise. Invoices bill time only (AI usage a project passes through stays on its timesheet). Returns its number, the period it bills, its total and a link to view or print it. Fails when an earlier invoice for the project bills part of the period; when earlier invoices bill only its start, the error says where they stop and continue: true issues from there.",
+        "Issue an invoice for one client project's billed time in a period (Pro). The lines and totals are copied as of now, numbered in order (INV-0001…), due in 14 days unless dueDays says otherwise. Invoices bill time only (AI usage a project passes through stays on its timesheet). Returns its number, the period it bills, its total and a link to view or print it. Fails when an earlier invoice for the project bills part of the period; when earlier invoices bill only its start, the error says where they stop and continue: true issues from there. Fails when part of the time has no rate, saying how many hours.",
       inputSchema: {
         projectId: id("Project"),
         startDate: iso.describe("YYYY-MM-DD (start of that local day) or a timestamp with a zone"),
@@ -691,7 +691,7 @@ export function buildMcpServer(ctx: ServiceContext): McpServer {
           .describe("Shown on the invoice, e.g. thanks or a PO number"),
         allowOverlap: z.boolean().optional().describe("Bill again time an earlier invoice already covers; only when the user asks"),
         continue: z.boolean().optional().describe("Start where earlier invoices that bill the start of the period stop"),
-        allowUnrated: z.boolean().optional().describe("Bill hours that have no rate at $0; only when the user agrees"),
+        allowUnrated: z.boolean().optional().describe("Bill hours that have no rate at no charge; only when the user agrees"),
       },
     },
     (args) =>

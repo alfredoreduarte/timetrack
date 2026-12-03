@@ -292,7 +292,7 @@ describe("CreateInvoiceDialog", () => {
     expect(screen.queryByText(/isn't on invoices yet/)).not.toBeInTheDocument();
   });
 
-  it("offers to bill hours without a rate at $0, keeping an earlier choice to continue", async () => {
+  it("offers to bill hours without a rate at no charge, keeping an earlier choice to continue", async () => {
     const bodies: Array<Record<string, unknown>> = [];
     server.use(
       http.post(apiPath("/invoices"), async ({ request }) => {
@@ -316,7 +316,7 @@ describe("CreateInvoiceDialog", () => {
     renderDialog("p1");
     fireEvent.click(screen.getByRole("button", { name: "Issue invoice" }));
     fireEvent.click(await screen.findByRole("button", { name: /^Bill from / }));
-    fireEvent.click(await screen.findByRole("button", { name: "Issue with those hours at $0" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Issue anyway, those hours at no charge" }));
     expect(await screen.findByText("Opened invoice")).toBeInTheDocument();
     expect(bodies.map((b) => [b.continue ?? false, b.allowUnrated ?? false])).toEqual([
       [false, false],
@@ -333,6 +333,31 @@ describe("CreateInvoiceDialog", () => {
       http.get(apiPath("/invoices/settings"), async () => {
         await late;
         return HttpResponse.json({ error: "down" }, { status: 500 });
+      }),
+      http.put(apiPath("/invoices/settings"), async ({ request }) => {
+        saved = await request.json();
+        return HttpResponse.json({ ...settings, invoiceDetails: "Typed LLC" });
+      }),
+      http.post(apiPath("/invoices"), () => HttpResponse.json({ invoice }, { status: 201 }))
+    );
+    renderDialog("p1");
+    fireEvent.change(screen.getByLabelText("From (you)"), { target: { value: "Typed LLC" } });
+    release();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByLabelText("From (you)")).toHaveValue("Typed LLC");
+    fireEvent.click(screen.getByRole("button", { name: "Issue invoice" }));
+    expect(await screen.findByText("Opened invoice")).toBeInTheDocument();
+    expect(saved).toEqual({ invoiceDetails: "Typed LLC" });
+  });
+
+  it("keeps what you typed in From when other saved details arrive late, and issues with it", async () => {
+    let release: () => void = () => undefined;
+    const late = new Promise<void>((r) => (release = r));
+    let saved: unknown = null;
+    server.use(
+      http.get(apiPath("/invoices/settings"), async () => {
+        await late;
+        return HttpResponse.json({ ...settings, invoiceDetails: "Saved Co\nOld address" });
       }),
       http.put(apiPath("/invoices/settings"), async ({ request }) => {
         saved = await request.json();

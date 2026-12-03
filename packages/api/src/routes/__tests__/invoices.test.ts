@@ -333,6 +333,37 @@ describe("POST /invoices", () => {
     expect((await issue(auth, { projectId: globex.id, ...WEEK })).status).toBe(201);
   });
 
+  it("catches unrated time that shares a line with rated time (a session running when the rate was set)", async () => {
+    const { user, auth, acme, timerA } = await seed();
+    // Agent A's timer, Monday: an earlier stretch 7:00–8:00 tracked before any rate.
+    await prisma.timeEntry.create({
+      data: { userId: user.id, projectId: acme.id, timerId: timerA, isAiGenerated: true, startTime: new Date(D(2, 7)), endTime: new Date(D(2, 8)), duration: 3600, isRunning: false, hourlyRateSnapshot: null },
+    });
+    const refused = await issue(auth, { projectId: acme.id, ...WEEK });
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe("invoice_unrated");
+    expect(refused.body.details).toEqual({ unratedSeconds: 3600 });
+    expect(refused.body.error).toMatch(/^1 h in this period were tracked without a rate and would be billed at \$0\.00\./);
+    // The owner's timesheet says so too.
+    const sheet = await api().get("/reports/timesheet").query({ ...WEEK, projectId: acme.id }).set(auth);
+    expect(sheet.body.timesheet.projects[0].totals.unratedSeconds).toBe(3600);
+    // On one line with the rated stretch, at a blended rate above 0.
+    const line = sheet.body.timesheet.projects[0].lines.find((l: { timerId: string; date: string }) => l.timerId === timerA && l.date === "2026-03-02");
+    expect(line.rate).toBeGreaterThan(0);
+  });
+
+  it("counts a flat agent rate of 0, set on purpose, as a rate", async () => {
+    const { user, auth, acme } = await seed();
+    await prisma.project.update({ where: { id: acme.id }, data: { agentHourlyRate: 0 } });
+    await prisma.timeEntry.create({
+      data: { userId: user.id, projectId: acme.id, isAiGenerated: true, startTime: new Date(D(5, 9)), endTime: new Date(D(5, 10)), duration: 3600, isRunning: false, hourlyRateSnapshot: null },
+    });
+    // Human review (0.5 h at $100) is the only paid time.
+    const issued = await issue(auth, { projectId: acme.id, ...WEEK });
+    expect(issued.status).toBe(201);
+    expect(issued.body.invoice.total).toBe(50);
+  });
+
   it("explains a period with time but no rate", async () => {
     const { user, auth } = await seed();
     await prisma.user.update({ where: { id: user.id }, data: { defaultHourlyRate: null } });
