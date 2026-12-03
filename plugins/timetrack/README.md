@@ -47,6 +47,7 @@ timesheets.
 | `/timetrack:note [text]` | Log what was done — appears on the client's timesheet |
 | `/timetrack:timesheet [period] [project]` | Client-ready Markdown timesheet |
 | `/timetrack:import [days]` | Preview and import older sessions |
+| `/timetrack:invoice [project] [period]` | Issue a numbered invoice (Pro) and get its link |
 
 ## Privacy
 
