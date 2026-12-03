@@ -27,7 +27,15 @@ import {
 import { buildTimesheet, parseRangeDate, resolveTimezone } from "../services/timesheets";
 import { timesheetToMarkdown } from "../billing/render";
 import { createShareLink, listShareLinks, revokeShareLink } from "../services/shareLinks";
-import { createInvoice, invoiceUrl, listInvoices, updateInvoice, INVOICE_STATUSES } from "../services/invoices";
+import {
+  createInvoice,
+  invoiceUrl,
+  listInvoices,
+  periodEndLabel,
+  periodStartLabel,
+  updateInvoice,
+  INVOICE_STATUSES,
+} from "../services/invoices";
 import { recordTimerUsage } from "../services/timers";
 import { getEntitlements } from "../services/entitlements";
 import {
@@ -50,7 +58,7 @@ Guidance:
 - Otherwise call start_timer when you begin billable work and pass a stable sessionKey (any id unique to your session) so retries never create duplicates. Call pause_timer while you wait on the human and resume_timer when work continues (start_timer with the same sessionKey also resumes it); stop_timer when the work is done.
 - Assign work to the right client project (list_projects). If the repository has no project, ask the user or use update_timer once they tell you — TimeTrack remembers a repo by its git remote.
 - Log what you accomplished with add_note; these notes become timesheet lines the client reads, so write them for a client.
-- To bill a client, create_invoice for their project and period. It refuses a period an earlier invoice already bills; tell the user instead of forcing it with allowOverlap unless they confirm.
+- To bill a client, create_invoice for their project and period. If an earlier invoice already bills part of it, it fails and says so; when earlier invoices bill only its start, it says where they stop and continue: true bills from there. Tell the user which period you billed, and never use allowOverlap (billing time twice) unless they confirm.
 - Times are ISO 8601. Never invent times in the future.`;
 
 type ToolResult = { content: Array<{ type: "text"; text: string }>; isError?: boolean };
@@ -668,7 +676,7 @@ export function buildMcpServer(ctx: ServiceContext): McpServer {
     "create_invoice",
     {
       description:
-        "Issue an invoice for one client project's billed time in a period (Pro). The lines and totals are copied as of now, numbered in order (INV-0001…), due in 14 days unless dueDays says otherwise. Returns its number, total and a link to view or print it. Fails when an earlier invoice for the project covers part of the period, unless allowOverlap is true.",
+        "Issue an invoice for one client project's billed time in a period (Pro). The lines and totals are copied as of now, numbered in order (INV-0001…), due in 14 days unless dueDays says otherwise. Returns its number, the period it bills, its total and a link to view or print it. Fails when an earlier invoice for the project bills part of the period; when earlier invoices bill only its start, the error says where they stop and continue: true issues from there.",
       inputSchema: {
         projectId: id("Project"),
         startDate: iso.describe("YYYY-MM-DD (start of that local day) or a timestamp with a zone"),
@@ -678,6 +686,7 @@ export function buildMcpServer(ctx: ServiceContext): McpServer {
         number: z.string().max(40).optional().describe("Only to override the next INV-0000 number"),
         memo: z.string().max(2000).optional().describe("Shown on the invoice, e.g. payment terms or thanks"),
         allowOverlap: z.boolean().optional().describe("Bill again time an earlier invoice already covers; only when the user asks"),
+        continue: z.boolean().optional().describe("Start where earlier invoices that bill the start of the period stop"),
       },
     },
     (args) =>
@@ -696,9 +705,15 @@ export function buildMcpServer(ctx: ServiceContext): McpServer {
             projectName: invoice.projectName,
             issueDate: invoice.issueDate,
             dueDate: invoice.dueDate,
+            // The period it bills, which starts later than asked when it continues earlier invoices.
+            periodStart: periodStartLabel(invoice.periodStart, invoice.timezone),
+            periodEnd: periodEndLabel(invoice.periodEnd, invoice.timezone),
+            timezone: invoice.timezone,
             currency: invoice.currency,
             total: invoice.total,
             billedSeconds: invoice.billedSeconds,
+            // AI usage passed through; billed in USD beside a non-USD total when included is false.
+            aiUsage: invoice.aiUsage,
             lines: Array.isArray(invoice.lines) ? invoice.lines.length : 0,
           },
           url: invoiceUrl(invoice.id),
@@ -719,16 +734,15 @@ export function buildMcpServer(ctx: ServiceContext): McpServer {
   register(
     "update_invoice",
     {
-      description: "Mark an invoice paid, issued (unpaid) again or void, or change its memo. Its lines and totals never change.",
+      description: "Mark an invoice paid, issued (unpaid) again or void. Its lines, totals and memo never change here.",
       inputSchema: {
         invoiceId: id("Invoice"),
-        status: z.enum(INVOICE_STATUSES).optional(),
-        memo: z.string().max(2000).nullable().optional(),
+        status: z.enum(INVOICE_STATUSES),
       },
     },
-    ({ invoiceId, status, memo }) =>
+    ({ invoiceId, status }) =>
       run(async () => {
-        const invoice = await updateInvoice(ctx, invoiceId, { status, memo });
+        const invoice = await updateInvoice(ctx, invoiceId, { status });
         return { invoice: { id: invoice.id, number: invoice.number, status: invoice.status, paidAt: invoice.paidAt, notes: invoice.notes } };
       })
   );

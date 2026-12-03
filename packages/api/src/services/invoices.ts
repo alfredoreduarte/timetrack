@@ -17,6 +17,8 @@ import { localDateKey } from "../billing/time";
  */
 
 export const MAX_INVOICES = 5000;
+/** A continued invoice bills at least this much: less is a retry, not new work. */
+const MIN_CONTINUED_SECONDS = 60;
 const MAX_LINE_DESCRIPTION = 300;
 export const INVOICE_STATUSES = ["issued", "paid", "void"] as const;
 export type InvoiceStatus = (typeof INVOICE_STATUSES)[number];
@@ -142,6 +144,8 @@ export interface CreateInvoiceInput {
   memo?: string | null;
   /** Issue even though another invoice for this project covers part of the period. */
   allowOverlap?: boolean;
+  /** Start where earlier invoices that bill the start of the period stop. */
+  continue?: boolean;
 }
 
 /** Advisory lock space for issuing invoices (one lock per account). */
@@ -175,91 +179,130 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
   if (!project) throw createError("Project not found", 404);
 
   const issueDate = localDateKey(now, range.timezone);
+  const tz = range.timezone;
 
-  // One issue at a time per account, from the overlap check to the insert:
-  // two requests for the same period can't both pass the check, and the
-  // next number is read and taken in one go.
-  return prisma.$transaction(
-    async (tx) => {
-      await lockInvoices(tx, ctx.userId);
-      let start = range.start;
-      if (!input.allowOverlap) {
-        const overlapping = await overlappingInvoices(tx, ctx.userId, project.id, start, periodEnd);
-        if (overlapping.length > 0) {
-          // Earlier invoices that bill the start of this period (one issued
-          // mid-month for "this month so far", say): continue where they
-          // end. Anything else that overlaps is billing the same time twice.
-          const resume = new Date(Math.max(...overlapping.map((o) => o.periodEnd.getTime())));
-          const blocking = overlapping.find((o) => o.periodStart > start) ?? (resume >= periodEnd ? overlapping[0] : null);
-          if (blocking) throw overlapError(blocking, project.name, "Void it first, or issue anyway to bill the overlap twice.");
-          start = resume;
-        }
-      }
-
-      const sheet = await buildTimesheet(
-        ctx.userId,
-        { startDate: start, endDate: periodEnd, projectId: project.id, timezone: range.timezone },
-        { now, showNotes: false }
+  /**
+   * Where this invoice starts, from the invoices (not void) that already
+   * bill part of the period. None: the requested start. Ones that bill its
+   * start, one after another: refused, saying where they stop, unless
+   * `continue` asks to start there (deliberately, so a retried request
+   * never issues a second invoice for the minutes since). Anything else:
+   * refused as billing the same time twice. allowOverlap skips all this.
+   */
+  const startFor = async (db: Tx | typeof prisma): Promise<Date> => {
+    if (input.allowOverlap) return range.start;
+    const overlapping = await overlappingInvoices(db, ctx.userId, project.id, range.start, periodEnd);
+    let cursor = range.start;
+    for (const o of overlapping) {
+      if (o.periodStart > cursor) throw overlapError(o, project.name, "Void it first, or issue anyway to bill the overlap twice.");
+      if (o.periodEnd > cursor) cursor = o.periodEnd;
+    }
+    if (cursor.getTime() === range.start.getTime()) return cursor;
+    const last = overlapping[overlapping.length - 1];
+    if (cursor >= periodEnd) throw overlapError(last, project.name, "There's nothing left to bill in this period.");
+    if (!input.continue) {
+      const error = overlapError(
+        last,
+        project.name,
+        `To bill what's left, issue it from ${periodStartLabel(cursor, tz)} (continue), or issue anyway to bill the overlap twice.`
       );
-      const p = sheet.projects.find((x) => x.project?.id === project.id);
-      if (!p || p.totals.billedSeconds === 0) {
-        throw createError("There is no billable time for this project in this period.", 400, "invoice_empty");
-      }
-      if (p.totals.amount <= 0) {
-        throw createError("This time has no rate: set an hourly rate for the project (or a default one in Settings) first.", 400, "invoice_no_rate");
-      }
-      const lines = invoiceLines(p, sheet.currency);
-      const sessions = new Set(p.costs.map((c) => c.timerId)).size;
-      const aiUsage: InvoiceAiUsage | null = p.totals.costsIncluded
-        ? p.totals.costsAmount > 0
-          ? { sessions, amount: p.totals.costsAmount, currency: sheet.currency, included: true }
-          : null
-        : p.totals.costsBilledUsd > 0
-          ? { sessions, amount: p.totals.costsBilledUsd, currency: "USD", included: false }
-          : null;
+      error.details = { continueFrom: cursor.toISOString() };
+      throw error;
+    }
+    return cursor;
+  };
 
-      const count = await tx.invoice.count({ where: { userId: ctx.userId } });
-      if (count >= MAX_INVOICES) throw createError(`At most ${MAX_INVOICES} invoices per account`, 400);
+  // The timesheet is built outside the lock (its queries use the shared
+  // connection pool); under the lock the start is worked out again, and a
+  // change made meanwhile by another issue means building it again.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const start = await startFor(prisma);
+    const sheet = await buildTimesheet(
+      ctx.userId,
+      { startDate: start, endDate: periodEnd, projectId: project.id, timezone: tz },
+      { now, showNotes: false }
+    );
+    const p = sheet.projects.find((x) => x.project?.id === project.id);
+    if (!p || p.totals.billedSeconds === 0) {
+      throw createError("There is no billable time for this project in this period.", 400, "invoice_empty");
+    }
+    if (start > range.start && p.totals.billedSeconds < MIN_CONTINUED_SECONDS) {
+      throw createError(
+        `Less than a minute has been tracked for ${project.name} since ${periodStartLabel(start, tz)}, where the earlier invoices stop: nothing to bill yet.`,
+        400,
+        "invoice_empty"
+      );
+    }
+    if (p.totals.amount <= 0) {
+      throw createError("This time has no rate: set an hourly rate for the project (or a default one in Settings) first.", 400, "invoice_no_rate");
+    }
+    const lines = invoiceLines(p, sheet.currency);
+    const sessions = new Set(p.costs.map((c) => c.timerId)).size;
+    const aiUsage: InvoiceAiUsage | null = p.totals.costsIncluded
+      ? p.totals.costsAmount > 0
+        ? { sessions, amount: p.totals.costsAmount, currency: sheet.currency, included: true }
+        : null
+      : p.totals.costsBilledUsd > 0
+        ? { sessions, amount: p.totals.costsBilledUsd, currency: "USD", included: false }
+        : null;
 
-      let { sequence, number } = await nextNumbering(tx, ctx.userId);
-      if (customNumber !== null) {
-        if ((await tx.invoice.count({ where: { userId: ctx.userId, number: customNumber } })) > 0) {
-          throw createError(`You already have an invoice numbered ${customNumber}.`, 409, "invoice_number_taken");
+    // One issue at a time per account, from the overlap check to the
+    // insert, all on this transaction's connection.
+    const created = await prisma.$transaction(
+      async (tx) => {
+        await lockInvoices(tx, ctx.userId);
+        if ((await startFor(tx)).getTime() !== start.getTime()) return null;
+        const count = await tx.invoice.count({ where: { userId: ctx.userId } });
+        if (count >= MAX_INVOICES) throw createError(`At most ${MAX_INVOICES} invoices per account`, 400);
+
+        let { sequence, number } = await nextNumbering(tx, ctx.userId);
+        let highWater = sequence;
+        if (customNumber !== null) {
+          if ((await tx.invoice.count({ where: { userId: ctx.userId, number: customNumber } })) > 0) {
+            throw createError(`You already have an invoice numbered ${customNumber}.`, 409, "invoice_number_taken");
+          }
+          number = customNumber;
+          sequence = (await highWaterMark(tx, ctx.userId)) + 1;
+          // A number in the default format typed by hand ahead of the
+          // sequence: default numbering continues after it, even once it's
+          // deleted.
+          const m = /^INV-(\d{1,9})$/.exec(customNumber);
+          highWater = Math.max(sequence, m ? Number(m[1]) : 0);
         }
-        number = customNumber;
-        sequence = (await highWaterMark(tx, ctx.userId)) + 1;
-      }
 
-      const created = await tx.invoice.create({
-        data: {
-          userId: ctx.userId,
-          projectId: project.id,
-          sequence,
-          number,
-          issueDate,
-          dueDate: dueDays === null ? null : addDays(issueDate, dueDays),
-          periodStart: start,
-          periodEnd,
-          timezone: range.timezone,
-          currency: sheet.currency,
-          projectName: project.name,
-          fromDetails: user.invoiceDetails ?? `${user.name}\n${user.email}`,
-          billTo: project.billTo ?? project.name,
-          notes: memo,
-          lines: lines as unknown as Prisma.InputJsonValue,
-          aiUsage: aiUsage === null ? Prisma.DbNull : (aiUsage as unknown as Prisma.InputJsonValue),
-          disclosure: p.disclosure,
-          billedSeconds: p.totals.billedSeconds,
-          total: p.totals.amount,
-        },
-      });
-      // Numbers are never handed out again, even if this invoice is deleted.
-      await tx.user.update({ where: { id: ctx.userId }, data: { lastInvoiceSequence: sequence } });
-      await recordAudit(tx, ctx, { entityType: "invoice", entityId: created.id, action: "create" });
-      return created;
-    },
-    { timeout: 30_000 }
-  );
+        const invoice = await tx.invoice.create({
+          data: {
+            userId: ctx.userId,
+            projectId: project.id,
+            sequence,
+            number,
+            issueDate,
+            dueDate: dueDays === null ? null : addDays(issueDate, dueDays),
+            periodStart: start,
+            periodEnd,
+            timezone: tz,
+            currency: sheet.currency,
+            projectName: project.name,
+            fromDetails: user.invoiceDetails ?? `${user.name}\n${user.email}`,
+            billTo: project.billTo ?? project.name,
+            notes: memo,
+            lines: lines as unknown as Prisma.InputJsonValue,
+            aiUsage: aiUsage === null ? Prisma.DbNull : (aiUsage as unknown as Prisma.InputJsonValue),
+            disclosure: p.disclosure,
+            billedSeconds: p.totals.billedSeconds,
+            total: p.totals.amount,
+          },
+        });
+        // Numbers are never handed out again, even if this invoice is deleted.
+        await tx.user.update({ where: { id: ctx.userId }, data: { lastInvoiceSequence: highWater } });
+        await recordAudit(tx, ctx, { entityType: "invoice", entityId: invoice.id, action: "create" });
+        return invoice;
+      },
+      { timeout: 15_000 }
+    );
+    if (created) return created;
+  }
+  throw createError("Other invoices for this project were issued at the same time; try again.", 409);
 }
 
 type Tx = Prisma.TransactionClient;
@@ -268,7 +311,7 @@ const lockInvoices = (tx: Tx, userId: string) =>
   tx.$executeRaw`SELECT pg_advisory_xact_lock(${INVOICE_LOCK_SPACE}::int, hashtext(${userId}))`;
 
 /** Invoices for the project (not void) that bill part of [start, end). */
-const overlappingInvoices = (tx: Tx, userId: string, projectId: string, start: Date, end: Date, exceptId?: string) =>
+const overlappingInvoices = (tx: Tx | typeof prisma, userId: string, projectId: string, start: Date, end: Date, exceptId?: string) =>
   tx.invoice.findMany({
     where: {
       userId,

@@ -15,9 +15,13 @@ const DUE_OPTIONS: Array<[number, string]> = [
 ];
 
 const failure = (e: unknown) => {
-  const data = (e as { response?: { data?: { error?: string; code?: string } } })?.response?.data;
-  return { message: data?.error || "Something went wrong", code: data?.code };
+  const data = (e as { response?: { data?: { error?: string; code?: string; details?: { continueFrom?: string } } } })?.response
+    ?.data;
+  return { message: data?.error || "Something went wrong", code: data?.code, continueFrom: data?.details?.continueFrom };
 };
+
+const whenLabel = (iso: string) =>
+  new Date(iso).toLocaleString(undefined, { year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 
 /**
  * Issues an invoice for one project and the period on screen. Who it's
@@ -41,7 +45,7 @@ const CreateInvoiceDialog: React.FC<{
   const [dueDays, setDueDays] = useState(14);
   const [number, setNumber] = useState("");
   const [memo, setMemo] = useState("");
-  const [error, setError] = useState<{ message: string; code?: string } | null>(null);
+  const [error, setError] = useState<{ message: string; code?: string; continueFrom?: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -60,7 +64,7 @@ const CreateInvoiceDialog: React.FC<{
     setError(null);
   };
 
-  const issue = async (allowOverlap = false) => {
+  const issue = async (how: { allowOverlap?: boolean; continue?: boolean } = {}) => {
     if (!current) return;
     setBusy(true);
     setError(null);
@@ -81,7 +85,8 @@ const CreateInvoiceDialog: React.FC<{
         dueDays,
         number: number.trim() || null,
         memo: memo.trim() ? memo : null,
-        allowOverlap,
+        allowOverlap: how.allowOverlap ?? false,
+        ...(how.continue ? { continue: true } : {}),
       });
       navigate(`/invoices/${invoice.id}`);
     } catch (e) {
@@ -98,8 +103,7 @@ const CreateInvoiceDialog: React.FC<{
             Create invoice
           </h2>
           <p className="text-sm text-gray-600">
-            {periodName}. If an earlier invoice for this client already bills the start of it, this one starts where that one
-            ended. The invoice keeps its lines and totals even if you edit the time later.
+            {periodName}. The invoice keeps its lines and totals even if you edit the time later.
           </p>
         </div>
         <label className="block text-sm">
@@ -158,7 +162,7 @@ const CreateInvoiceDialog: React.FC<{
             className="input-field mt-1"
             value={memo}
             onChange={(e) => setMemo(e.target.value)}
-            placeholder="Payment details, thanks…"
+            placeholder="Thanks, a PO number… (how to pay you goes in From)"
           />
         </label>
         {error && (
@@ -167,9 +171,16 @@ const CreateInvoiceDialog: React.FC<{
               {error.message} {error.code === "plan_limit" && <Link to="/billing" className="underline">See plans</Link>}
             </p>
             {error.code === "invoice_overlap" && (
-              <button className="btn-secondary" disabled={busy} onClick={() => issue(true)}>
-                Issue anyway
-              </button>
+              <div className="flex flex-wrap gap-2">
+                {error.continueFrom && (
+                  <button className="btn-primary" disabled={busy} onClick={() => issue({ continue: true })}>
+                    Bill from {whenLabel(error.continueFrom)}
+                  </button>
+                )}
+                <button className="btn-secondary" disabled={busy} onClick={() => issue({ allowOverlap: true })}>
+                  Issue anyway (bill it twice)
+                </button>
+              </div>
             )}
           </div>
         )}

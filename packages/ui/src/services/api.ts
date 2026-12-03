@@ -609,8 +609,9 @@ class APIClient {
       number?: string | null;
       memo?: string | null;
       allowOverlap?: boolean;
+      continue?: boolean;
     }) => (await this.request<{ invoice: Invoice }>("POST", "/invoices", data)).invoice,
-    update: async (id: string, data: { status?: InvoiceStatus; memo?: string | null }) =>
+    update: async (id: string, data: { status?: InvoiceStatus; memo?: string | null; allowOverlap?: boolean }) =>
       (await this.request<{ invoice: Invoice }>("PATCH", `/invoices/${encodeURIComponent(id)}`, data)).invoice,
     remove: async (id: string) => this.request<void>("DELETE", `/invoices/${encodeURIComponent(id)}`),
     settings: async () => this.request<InvoiceSettings>("GET", "/invoices/settings"),

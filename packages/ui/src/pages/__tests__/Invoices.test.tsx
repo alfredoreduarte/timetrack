@@ -245,9 +245,40 @@ describe("CreateInvoiceDialog", () => {
     expect(screen.getByLabelText("Bill to")).toHaveValue("");
     fireEvent.click(screen.getByRole("button", { name: "Issue invoice" }));
     expect(await screen.findByText(/INV-0006 already bills Globex/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Issue anyway" }));
+    fireEvent.click(screen.getByRole("button", { name: "Issue anyway (bill it twice)" }));
     expect(await screen.findByText("Opened invoice")).toBeInTheDocument();
     expect(bodies.map((b) => b.allowOverlap)).toEqual([false, true]);
+  });
+
+  it("offers to bill from where earlier invoices stop", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    server.use(
+      http.post(apiPath("/invoices"), async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        bodies.push(body);
+        if (!body.continue) {
+          return HttpResponse.json(
+            {
+              error: "INV-0006 already bills Acme for 2026-03-01 to 2026-03-15 12:00, which overlaps this period.",
+              code: "invoice_overlap",
+              details: { continueFrom: "2026-03-15T15:00:00.000Z" },
+            },
+            { status: 409 }
+          );
+        }
+        return HttpResponse.json({ invoice }, { status: 201 });
+      })
+    );
+    renderDialog("p1");
+    fireEvent.click(screen.getByRole("button", { name: "Issue invoice" }));
+    const billFrom = await screen.findByRole("button", { name: /^Bill from / });
+    expect(screen.getByRole("button", { name: "Issue anyway (bill it twice)" })).toBeInTheDocument();
+    fireEvent.click(billFrom);
+    expect(await screen.findByText("Opened invoice")).toBeInTheDocument();
+    expect(bodies.map((b) => [b.continue ?? false, b.allowOverlap])).toEqual([
+      [false, false],
+      [true, false],
+    ]);
   });
 
   it("points to the plans when invoices aren't in the plan", async () => {
