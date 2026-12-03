@@ -29,6 +29,14 @@
   transform: translate(-2px, 2px);
 }
 
+/* With reduced motion the title holds still (the glitch layers stay clipped away). */
+@media (prefers-reduced-motion: reduce) {
+  .glitch::before,
+  .glitch::after {
+    animation: none;
+  }
+}
+
 @keyframes glitchTop {
   0% {
     clip: rect(0, 900px, 0, 0);

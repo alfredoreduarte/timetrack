@@ -46,22 +46,24 @@ const HeroDemo: React.FC = () => {
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
     setMoving(true);
     let onScreen = true;
+    // performance.now(): a system clock change can't make the clocks jump back.
     let total = 0;
     let since: number | null = null;
     const update = () => {
       const tick = onScreen && document.visibilityState === "visible" && !pausedRef.current;
-      if (tick && since === null) since = Date.now();
+      if (tick && since === null) since = performance.now();
       if (!tick && since !== null) {
-        total += Date.now() - since;
+        total += performance.now() - since;
         since = null;
       }
-      setElapsed(Math.floor((total + (since === null ? 0 : Date.now() - since)) / 1000));
+      setElapsed(Math.max(0, Math.floor((total + (since === null ? 0 : performance.now() - since)) / 1000)));
     };
     sync.current = update;
     const io =
       typeof IntersectionObserver === "function" && figure.current
-        ? new IntersectionObserver(([entry]) => {
-            onScreen = entry.isIntersecting;
+        ? new IntersectionObserver((entries) => {
+            // The newest entry: a quick leave-and-return arrives as one batch.
+            onScreen = entries[entries.length - 1].isIntersecting;
             update();
           })
         : null;
