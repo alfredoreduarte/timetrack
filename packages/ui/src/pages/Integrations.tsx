@@ -94,7 +94,9 @@ const Integrations: React.FC = () => {
   const imported = mine.length - sessions.length;
   const connected = sessions.length > 0;
   const keyText = token ?? "tt_your_key";
-  const codexEnv = `export TIMETRACK_API_KEY=${keyText}${customApi ? `\nexport TIMETRACK_API_URL=${base}` : ""}`;
+  // Only in shells you type in: Codex runs commands in login shells, which
+  // read ~/.zshenv and (for bash) often ~/.bashrc.
+  const codexEnv = `case $- in *i*) export TIMETRACK_API_KEY=${keyText}${customApi ? ` TIMETRACK_API_URL=${base}` : ""} ;; esac`;
 
   return (
     <div className="max-w-3xl space-y-6">
@@ -156,7 +158,8 @@ const Integrations: React.FC = () => {
           <li className="card p-5 space-y-3">
             <h2 className="font-semibold text-gray-900">2. Install the Codex hooks</h2>
             <p className="text-sm text-gray-600">
-              Add your key to <code>~/.zshrc</code> or <code>~/.bashrc</code> (not <code>~/.zshenv</code>) and open a new terminal:
+              Add this line to <code>~/.zshrc</code> or <code>~/.bashrc</code> (not <code>~/.zshenv</code>) and open a new terminal.
+              It sets your key in the shells you type in, not the ones Codex runs commands in:
             </p>
             <Snippet code={codexEnv} label="Shell profile lines" />
             <p className="text-sm text-gray-600">Then run this in that terminal:</p>

@@ -60,11 +60,14 @@ timesheets.
 
 The OpenAI Codex CLI runs the same hook script.
 
-1. Put your API key in `~/.zshrc` or `~/.bashrc` (not `~/.zshenv`, which
-   every shell runs, including the ones Codex runs commands in) — create
-   one in TimeTrack under **Integrations** — and open a new terminal:
-   `export TIMETRACK_API_KEY=tt_...` The hook and the MCP server both read
-   it from there; the script never writes it anywhere. (Self-hosting? Also
+1. Put your API key in `~/.zshrc` or `~/.bashrc` (not `~/.zshenv`) —
+   create one in TimeTrack under **Integrations** — for the shells you type
+   in only, and open a new terminal:
+   `case $- in *i*) export TIMETRACK_API_KEY=tt_... ;; esac`
+   Codex runs its commands in login shells, which read `~/.zshenv` and, for
+   bash, often `~/.bashrc` too; the guard keeps the key out of them. Codex,
+   started from your terminal, passes it to the hook and the MCP server; the
+   script never writes it anywhere. (Self-hosting? Also
    set `TIMETRACK_API_URL` when you run the script, which saves it for the
    hooks and later runs. Without it, the script uses the API your existing
    `timetrack` MCP server points at, and stops, changing nothing, if it

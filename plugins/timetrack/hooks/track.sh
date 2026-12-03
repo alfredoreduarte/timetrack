@@ -11,6 +11,18 @@
 # short timeout; heartbeats are fire-and-forget; always exits 0.
 AGENT="${1:-claude_code}"
 case "$AGENT" in claude_code|codex) ;; *) exit 0 ;; esac
+# For Codex, Claude Code's plugin settings aren't ours: a Codex started by
+# another plugin's hook inherits that plugin's data folder and options.
+if [ "$AGENT" = codex ]; then
+  unset CLAUDE_PLUGIN_DATA CLAUDE_PLUGIN_OPTION_API_URL CLAUDE_PLUGIN_OPTION_API_KEY CLAUDE_PLUGIN_OPTION_IMPORT_HISTORY
+fi
+# Folders given relative to where the agent started us: made absolute before
+# leaving for / (below).
+ORIG=$(pwd 2>/dev/null) || ORIG=""
+for v in CLAUDE_PLUGIN_DATA CLAUDE_CONFIG_DIR CODEX_HOME; do
+  eval "p=\${$v:-}"
+  case "$p" in ''|/*) ;; *) [ -n "$ORIG" ] && eval "$v=\"\$ORIG/\$p\"" && export "$v" ;; esac
+done
 # This script's folder, absolute; then everything runs from /, not the
 # session's folder: a version manager (asdf, mise) picks node or python3
 # from the nearest .tool-versions, and a repo's could point at a program of
