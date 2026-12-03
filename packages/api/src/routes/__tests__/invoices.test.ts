@@ -164,6 +164,14 @@ describe("POST /invoices", () => {
     expect([a.body.invoice.number, b.body.invoice.number].sort()).toEqual(["INV-0001", "INV-0002"]);
   });
 
+  it("bills a period once when the same request arrives twice at the same time", async () => {
+    const { auth, acme } = await seed();
+    const [a, b] = await Promise.all([issue(auth, { projectId: acme.id, ...WEEK }), issue(auth, { projectId: acme.id, ...WEEK })]);
+    expect([a.status, b.status].sort()).toEqual([201, 409]);
+    expect([a.body.code, b.body.code]).toContain("invoice_overlap");
+    expect(await prisma.invoice.count()).toBe(1);
+  });
+
   it("validates its input", async () => {
     const { auth, acme } = await seed();
     expect((await issue(auth, { projectId: acme.id, ...WEEK, dueDays: 400 })).status).toBe(400);
