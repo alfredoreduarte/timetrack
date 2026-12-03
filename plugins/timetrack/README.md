@@ -61,8 +61,10 @@ The script puts the hook and the history importer in `~/.codex/timetrack/`, adds
 `~/.codex/hooks.json` (your other hooks stay as they are; the first time the
 file is changed, the original is kept as `hooks.json.before-timetrack`) and
 adds the `timetrack` MCP server with `codex mcp add`. Running it again
-updates the hook and replaces only TimeTrack's entries. It needs `curl`, and
-`node` or `python3`.
+updates the hook, and TimeTrack's entries in place: nothing else in the file
+moves or changes, so the hooks you trusted stay trusted. A symlinked
+`hooks.json` is edited where it points. It needs `curl`, and `node` or
+`python3`.
 
 Then:
 
