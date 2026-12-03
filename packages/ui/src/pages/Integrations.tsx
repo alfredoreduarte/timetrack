@@ -177,6 +177,10 @@ const Integrations: React.FC = () => {
               <code>shell_environment_policy</code>'s exclude list, or add:
             </p>
             <Snippet code={'[shell_environment_policy]\nexclude = ["TIMETRACK_API_KEY"]'} label="Codex config lines" />
+            <p className="text-xs text-gray-500">
+              If it has a <code>[shell_environment_policy.filters]</code> table, add <code>TIMETRACK_API_KEY = "exclude"</code> there
+              instead: Codex won't load a config that mixes filters with an exclude list.
+            </p>
           </li>
         )}
 

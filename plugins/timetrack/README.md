@@ -106,6 +106,10 @@ they start. In `~/.codex/config.toml`, add it to `shell_environment_policy`'s
 exclude = ["TIMETRACK_API_KEY"]
 ```
 
+If your config uses `[shell_environment_policy.filters]` instead, add
+`TIMETRACK_API_KEY = "exclude"` there: Codex won't load a config that mixes
+`filters` with an `exclude` list. The script tells you which one applies.
+
 The hooks and the MCP server still get it. The script prints this instead of
 editing your config, because exclude lists replace each other across Codex's
 config layers (a profile's or a project's `.codex/config.toml` replaces the
