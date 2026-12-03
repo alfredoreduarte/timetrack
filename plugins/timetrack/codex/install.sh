@@ -9,7 +9,10 @@
 # 2. Adds its entries to $CODEX_HOME/hooks.json and leaves every other hook
 #    as it is, where it is. Running this again updates TimeTrack's entries
 #    in place and changes nothing else.
-# 3. Registers the TimeTrack MCP server with `codex mcp add`.
+# 3. Keeps TIMETRACK_API_KEY out of the shells Codex runs commands in
+#    (shell_environment_policy.exclude in $CODEX_HOME/config.toml), so the
+#    model can't read the key; the hooks and the MCP server still get it.
+# 4. Registers the TimeTrack MCP server with `codex mcp add`.
 #
 # It never writes your API key anywhere: the hook and the MCP server read
 # TIMETRACK_API_KEY from your environment. TIMETRACK_API_URL points both at
@@ -70,10 +73,22 @@ const refuse = (why) => {
   console.error(`TimeTrack: ${file} ${why}; nothing was changed.`);
   process.exit(2);
 };
+// Where the file really is: links followed, even to a file that doesn't
+// exist yet (a dotfiles link set up first), like python's realpath.
 let target = file;
-try {
-  target = fs.realpathSync(file);
-} catch {}
+for (let hops = 0; hops < 40; hops++) {
+  let st;
+  try {
+    st = fs.lstatSync(target);
+  } catch {
+    break;
+  }
+  if (!st.isSymbolicLink()) {
+    target = fs.realpathSync(target);
+    break;
+  }
+  target = path.resolve(path.dirname(target), fs.readlinkSync(target));
+}
 let before = null;
 try {
   before = fs.readFileSync(target, "utf8");
@@ -253,7 +268,34 @@ chmod 755 "$DEST/track.sh.download"
 mv "$DEST/track.sh.download" "$DEST/track.sh"
 mv "$DEST/import-transcripts.mjs.download" "$DEST/import-transcripts.mjs"
 
-# 3. The MCP server, unless one named timetrack is already there.
+# 3. Codex passes your environment to the shells it runs commands in, so the
+# model could read the key (e.g. by running `env`). Excluding it there keeps
+# it for the hooks and the MCP server only. A config.toml that already sets
+# a shell_environment_policy is left alone, with a note: only a TOML parser
+# could edit it safely.
+CONFIG="$CODEX_DIR/config.toml"
+if [ -f "$CONFIG" ] && grep -q 'shell_environment_policy' "$CONFIG"; then
+  if grep -E 'exclude' "$CONFIG" | grep -q 'TIMETRACK_API_KEY'; then
+    POLICY_NOTE=""
+  else
+    POLICY_NOTE="
+Your config.toml sets a shell_environment_policy, so it was left as it is.
+Add \"TIMETRACK_API_KEY\" to its exclude list, so commands Codex runs can't
+read your key."
+  fi
+else
+  # Starts on a line of its own even if the file doesn't end with a newline.
+  if [ -s "$CONFIG" ] && [ -n "$(tail -c 1 "$CONFIG")" ]; then echo >>"$CONFIG"; fi
+  cat >>"$CONFIG" <<'EOF'
+
+# Added by TimeTrack: commands Codex runs can't read your TimeTrack key.
+[shell_environment_policy]
+exclude = ["TIMETRACK_API_KEY"]
+EOF
+  POLICY_NOTE=""
+fi
+
+# 4. The MCP server, unless one named timetrack is already there.
 MCP_CMD="codex mcp add timetrack --url $API/mcp --bearer-token-env-var TIMETRACK_API_KEY"
 if command -v codex >/dev/null 2>&1; then
   if codex mcp get timetrack >/dev/null 2>&1; then
@@ -272,7 +314,7 @@ URL_LINE=""
        export TIMETRACK_API_URL=$API"
 cat <<EOF
 TimeTrack hooks installed in $HOOKS.
-$MCP_NOTE
+$MCP_NOTE$POLICY_NOTE
 
 Two more steps:
   1. Put your API key (TimeTrack → Integrations) in your shell profile, e.g. ~/.zshrc:

@@ -156,7 +156,7 @@ const Integrations: React.FC = () => {
             />
             <p className="text-xs text-gray-500">
               It adds TimeTrack's hooks to <code>~/.codex/hooks.json</code> (your other hooks stay as they are) and the TimeTrack MCP
-              server. The hooks send only the session id, folder and git repo — never prompts or code. Your last 30 days of Codex
+              server, and keeps your key out of the shells Codex runs commands in. The hooks send only the session id, folder and git repo — never prompts or code. Your last 30 days of Codex
               sessions are imported on the first session.
             </p>
             <p className="text-sm text-gray-600">

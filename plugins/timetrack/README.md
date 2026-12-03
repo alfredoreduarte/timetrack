@@ -63,7 +63,12 @@ file is changed, the original is kept as `hooks.json.before-timetrack`) and
 adds the `timetrack` MCP server with `codex mcp add`. Running it again
 updates the hook, and TimeTrack's entries in place: nothing else in the file
 moves or changes, so the hooks you trusted stay trusted. A symlinked
-`hooks.json` is edited where it points. It needs `curl`, and `node` or
+`hooks.json` is edited where it points. It also adds `TIMETRACK_API_KEY` to
+`shell_environment_policy.exclude` in `~/.codex/config.toml`, so the shells
+Codex runs commands in (and so the model) can't read your key; the hooks and
+the MCP server still get it. If your config already sets a
+`shell_environment_policy`, it's left alone and the script tells you what to
+add. It needs `curl`, and `node` or
 `python3`.
 
 Then:
@@ -79,7 +84,7 @@ Then:
 Sessions then behave as described above: a timer per session, paused at the
 last activity, stopped when the session ends, matched to a project by repo.
 On the first session, your last 30 days of Codex sessions are imported in the
-background (needs `node`; set `TIMETRACK_IMPORT_HISTORY=false` to skip it).
+background (needs Node 18+; set `TIMETRACK_IMPORT_HISTORY=false` to skip it).
 To import again, preview first:
 `node ~/.codex/timetrack/import-transcripts.mjs --agent codex --dry-run`
 (with `TIMETRACK_API_URL` set). Codex has no published prices for its

@@ -154,8 +154,12 @@ if [ "$EVENT" = "SessionStart" ]; then
     SCRIPT="$(dirname "$0")/../scripts/import-transcripts.mjs"
     IMPORT="${CLAUDE_PLUGIN_OPTION_IMPORT_HISTORY:-true}"
   fi
+  # The importer needs Node 18+ (fetch). An older node, or a version
+  # manager's shim that can't run, would fail every session after reading
+  # 30 days of history, so it isn't started at all.
   if [ -n "$DATA" ] && [ "$IMPORT" = "true" ] && [ -f "$SCRIPT" ] \
-    && [ ! -f "$DATA/history-imported" ] && command -v node >/dev/null 2>&1; then
+    && [ ! -f "$DATA/history-imported" ] \
+    && node -e 'process.exit(typeof fetch === "function" ? 0 : 1)' >/dev/null 2>&1; then
     mkdir -p "$DATA"
     find "$DATA" -maxdepth 1 -name import.lock -type d -mmin +60 -exec rmdir {} \; 2>/dev/null
     if mkdir "$DATA/import.lock" 2>/dev/null; then

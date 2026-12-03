@@ -81,6 +81,10 @@ const done = (message) => {
   process.exit(0);
 };
 
+if (typeof fetch !== "function") {
+  console.error(`The importer needs Node 18 or newer (this is ${process.version}).`);
+  process.exit(1);
+}
 if (!KEY) {
   console.error("Set TIMETRACK_API_KEY (Settings → API keys in TimeTrack).");
   process.exit(1);
@@ -181,14 +185,32 @@ async function readTranscript(file, only) {
 
 const CODEX_TOKEN_FIELDS = ["input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens"];
 
+/** Adds one Codex usage object (OpenAI counts cached input inside input_tokens) to per-model totals. */
+const addCodexUsage = (usage, model, tokens) => {
+  const u = (usage[model.slice(0, 100)] ||= { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+  u.inputTokens += Math.max(0, tokens.input_tokens - tokens.cached_input_tokens);
+  u.cacheReadTokens += tokens.cached_input_tokens;
+  u.cacheWriteTokens += tokens.cache_write_input_tokens;
+  u.outputTokens += tokens.output_tokens;
+};
+const codexTokens = (o) => Object.fromEntries(CODEX_TOKEN_FIELDS.map((f) => [f, count(o && o[f])]));
+
 /**
  * Adds a Codex rollout's activity to `sessions` (only for `only`'s ids when
  * given). A rollout is one thread; it starts with a session_meta line whose
  * session_id is the session's (a subagent's thread carries its parent's, as
  * Codex's hooks do), so subagents count toward the session that started
  * them. Every line is written when it happens, so each timestamp is
- * activity. Token totals are cumulative per thread: each token_count adds
- * what grew since the previous one, for the model of the current turn.
+ * activity.
+ *
+ * Tokens: each response's usage is a token_usage_record, counted once per
+ * response id (a forked or reverted thread starts a new file that doesn't
+ * repeat them). Rollouts from Codex versions without those records only
+ * have token_count totals, which are cumulative per thread and start from
+ * the parent's in a fork or the restored value after a revert; there each
+ * event adds what grew since the previous one, and the first event of a
+ * file (or one whose total went down) adds only its own last response.
+ * Either way the tokens go to the model of the current turn.
  */
 async function readCodexRollout(file, only) {
   let lines;
@@ -200,6 +222,9 @@ async function readCodexRollout(file, only) {
   let s = null;
   let model = null;
   let previous = null;
+  let sawRecords = false;
+  const fromRecords = {};
+  const fromTotals = {};
   try {
     for await (const line of lines) {
       if (!line) continue;
@@ -230,24 +255,34 @@ async function readCodexRollout(file, only) {
         }
       } else if (o.type === "turn_context" && typeof p.model === "string" && p.model) {
         model = p.model;
+      } else if (o.type === "token_usage_record" && typeof p.usage === "object" && p.usage !== null) {
+        sawRecords = true;
+        if (typeof p.response_id === "string" && p.response_id) {
+          const key = `codex-response:${p.response_id}`;
+          if (s.seen.has(key)) continue;
+          s.seen.add(key);
+        }
+        if (model) addCodexUsage(fromRecords, model, codexTokens(p.usage));
       } else if (o.type === "event_msg" && p.type === "token_count") {
-        const total = p.info && typeof p.info.total_token_usage === "object" ? p.info.total_token_usage : null;
-        if (!total) continue;
-        // A total that went down started over (a new thread history): count it whole.
-        const base = previous && CODEX_TOKEN_FIELDS.every((f) => count(total[f]) >= count(previous[f])) ? previous : null;
-        const grew = (f) => count(total[f]) - (base ? count(base[f]) : 0);
+        const info = typeof p.info === "object" && p.info !== null ? p.info : {};
+        if (typeof info.total_token_usage !== "object" || info.total_token_usage === null) continue;
+        const total = codexTokens(info.total_token_usage);
+        const last = typeof info.last_token_usage === "object" && info.last_token_usage !== null ? codexTokens(info.last_token_usage) : null;
+        const grewSince = previous && CODEX_TOKEN_FIELDS.every((f) => total[f] >= previous[f]);
+        const added = grewSince
+          ? Object.fromEntries(CODEX_TOKEN_FIELDS.map((f) => [f, total[f] - previous[f]]))
+          : (last ?? total);
         previous = total;
-        if (!model) continue;
-        const u = (s.usage[model.slice(0, 100)] ||= { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
-        // OpenAI counts cached input inside input_tokens.
-        u.inputTokens += Math.max(0, grew("input_tokens") - grew("cached_input_tokens"));
-        u.cacheReadTokens += grew("cached_input_tokens");
-        u.cacheWriteTokens += grew("cache_write_input_tokens");
-        u.outputTokens += grew("output_tokens");
+        if (model) addCodexUsage(fromTotals, model, added);
       }
     }
   } catch {
     // unreadable file: skip it
+  }
+  if (!s) return;
+  for (const [m, u] of Object.entries(sawRecords ? fromRecords : fromTotals)) {
+    const total = (s.usage[m] ||= { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+    for (const k of Object.keys(total)) total[k] += u[k];
   }
 }
 
