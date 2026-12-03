@@ -119,16 +119,31 @@ describe("POST /invoices", () => {
 
   it("counts any dash as a hyphen, for typed and default numbers alike", async () => {
     const { auth, acme, globex, user } = await seed();
-    // Typed with a non-breaking hyphen: the next default number skips it.
-    expect((await issue(auth, { projectId: acme.id, ...WEEK, number: "INV\u20110001" })).status).toBe(201);
+    // Typed ahead of the sequence with a non-breaking hyphen: default
+    // numbering continues after it, and still does once it's deleted.
+    const typed = await issue(auth, { projectId: acme.id, ...WEEK, number: "INV\u20110002" });
+    expect(typed.status).toBe(201);
+    expect((await api().delete(`/invoices/${typed.body.invoice.id}`).set(auth)).status).toBe(204);
     const next = await issue(auth, { projectId: globex.id, ...WEEK });
     expect(next.status).toBe(201);
-    expect(next.body.invoice.number).toBe("INV-0002");
-    // And the plain one (or a minus sign) is taken.
+    expect(next.body.invoice.number).toBe("INV-0003");
+    // A plain or minus-sign look-alike of a taken number is taken.
     const p = await createProject(user.id, { name: "Third", hourlyRate: 50 });
     await prisma.timeEntry.create({ data: { userId: user.id, projectId: p.id, startTime: new Date(D(5, 9)), endTime: new Date(D(5, 10)), duration: 3600, isRunning: false, hourlyRateSnapshot: 50 } });
-    expect((await issue(auth, { projectId: p.id, ...WEEK, number: "INV-0001" })).status).toBe(409);
-    expect((await issue(auth, { projectId: p.id, ...WEEK, number: "INV\u22120002" })).status).toBe(409);
+    expect((await issue(auth, { projectId: p.id, ...WEEK, number: "INV\u22120003" })).status).toBe(409);
+    expect((await issue(auth, { projectId: p.id, ...WEEK, number: "INV\u20100003" })).status).toBe(409);
+  });
+
+  it("won't restore a void invoice over a newer one for its period, even once the project is deleted", async () => {
+    const { auth, acme } = await seed();
+    const first = await issue(auth, { projectId: acme.id, ...WEEK });
+    expect((await api().patch(`/invoices/${first.body.invoice.id}`).set(auth).send({ status: "void" })).status).toBe(200);
+    expect((await issue(auth, { projectId: acme.id, ...WEEK })).status).toBe(201);
+    expect((await api().delete(`/projects/${acme.id}`).set(auth)).status).toBe(200);
+    const restore = await api().patch(`/invoices/${first.body.invoice.id}`).set(auth).send({ status: "issued" });
+    expect(restore.status).toBe(409);
+    expect(restore.body.code).toBe("invoice_overlap");
+    expect((await api().patch(`/invoices/${first.body.invoice.id}`).set(auth).send({ status: "issued", allowOverlap: true })).status).toBe(200);
   });
 
   it("refuses an invoice of more than 1,000 rows", async () => {
