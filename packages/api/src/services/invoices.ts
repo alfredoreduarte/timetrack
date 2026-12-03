@@ -119,11 +119,8 @@ export interface CreateInvoiceInput {
   allowOverlap?: boolean;
 }
 
-const isUniqueViolation = (e: unknown) => e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002";
-const violatedFields = (e: Prisma.PrismaClientKnownRequestError) => {
-  const target = e.meta?.target;
-  return Array.isArray(target) ? target.map(String) : typeof target === "string" ? [target] : [];
-};
+/** Advisory lock space for issuing invoices (one lock per account). */
+const INVOICE_LOCK_SPACE = 11;
 
 export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInput) {
   const now = ctx.now();
@@ -152,29 +149,6 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
   if (!user) throw createError("User not found", 404);
   if (!project) throw createError("Project not found", 404);
 
-  if (!input.allowOverlap) {
-    const overlapping = await prisma.invoice.findFirst({
-      where: {
-        userId: ctx.userId,
-        projectId: project.id,
-        status: { not: "void" },
-        periodStart: { lt: periodEnd },
-        periodEnd: { gt: range.start },
-      },
-      orderBy: { sequence: "asc" },
-      select: { number: true, periodStart: true, periodEnd: true, timezone: true },
-    });
-    if (overlapping) {
-      const from = localDateKey(overlapping.periodStart, overlapping.timezone);
-      const to = localDateKey(new Date(overlapping.periodEnd.getTime() - 1), overlapping.timezone);
-      throw createError(
-        `${overlapping.number} already bills ${project.name} for ${from} to ${to}, which overlaps this period. Void it first, or issue anyway to bill the overlap twice.`,
-        409,
-        "invoice_overlap"
-      );
-    }
-  }
-
   const sheet = await buildTimesheet(
     ctx.userId,
     { startDate: range.start, endDate: periodEnd, projectId: project.id, timezone: range.timezone },
@@ -192,61 +166,85 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
     p.totals.costsIncluded && p.totals.costsAmount > 0 ? { sessions: p.costs.length, amount: p.totals.costsAmount } : null;
   const issueDate = localDateKey(now, range.timezone);
 
-  const count = await prisma.invoice.count({ where: { userId: ctx.userId } });
-  if (count >= MAX_INVOICES) throw createError(`At most ${MAX_INVOICES} invoices per account`, 400);
-
-  // The next sequence. Two invoices issued at once both try it; the loser
-  // reads the new last one and takes the next. A default number someone
-  // already gave an invoice by hand is skipped.
-  let skip = 0;
-  for (let attempt = 0; attempt < 10; attempt++) {
-    const last = await prisma.invoice.findFirst({
-      where: { userId: ctx.userId },
-      orderBy: { sequence: "desc" },
-      select: { sequence: true },
-    });
-    const sequence = (last?.sequence ?? 0) + 1 + skip;
-    const number = customNumber ?? defaultInvoiceNumber(sequence);
-    try {
-      const invoice = await prisma.$transaction(async (tx) => {
-        const created = await tx.invoice.create({
-          data: {
+  // One issue at a time per account, from the overlap check to the insert:
+  // two requests for the same period can't both pass the check, and the
+  // next number is read and taken in one go.
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${INVOICE_LOCK_SPACE}::int, hashtext(${ctx.userId}))`;
+      if (!input.allowOverlap) {
+        const overlapping = await tx.invoice.findFirst({
+          where: {
             userId: ctx.userId,
             projectId: project.id,
-            sequence,
-            number,
-            issueDate,
-            dueDate: dueDays === null ? null : addDays(issueDate, dueDays),
-            periodStart: range.start,
-            periodEnd,
-            timezone: range.timezone,
-            currency: sheet.currency,
-            projectName: project.name,
-            fromDetails: user.invoiceDetails ?? `${user.name}\n${user.email}`,
-            billTo: project.billTo ?? project.name,
-            notes: memo,
-            lines: lines as unknown as Prisma.InputJsonValue,
-            aiUsage: aiUsage === null ? Prisma.DbNull : (aiUsage as unknown as Prisma.InputJsonValue),
-            disclosure: p.disclosure,
-            billedSeconds: p.totals.billedSeconds,
-            total: p.totals.amount,
+            status: { not: "void" },
+            periodStart: { lt: periodEnd },
+            periodEnd: { gt: range.start },
           },
+          orderBy: { sequence: "asc" },
+          select: { number: true, periodStart: true, periodEnd: true, timezone: true },
         });
-        await recordAudit(tx, ctx, { entityType: "invoice", entityId: created.id, action: "create" });
-        return created;
-      });
-      return invoice;
-    } catch (e) {
-      if (!isUniqueViolation(e)) throw e;
-      const fields = violatedFields(e as Prisma.PrismaClientKnownRequestError);
-      const numberTaken = fields.some((f) => f.includes("number"));
-      if (customNumber !== null && numberTaken) {
-        throw createError(`You already have an invoice numbered ${customNumber}.`, 409, "invoice_number_taken");
+        if (overlapping) {
+          const from = localDateKey(overlapping.periodStart, overlapping.timezone);
+          const to = localDateKey(new Date(overlapping.periodEnd.getTime() - 1), overlapping.timezone);
+          throw createError(
+            `${overlapping.number} already bills ${project.name} for ${from} to ${to}, which overlaps this period. Void it first, or issue anyway to bill the overlap twice.`,
+            409,
+            "invoice_overlap"
+          );
+        }
       }
-      if (numberTaken || !fields.some((f) => f.includes("sequence"))) skip++;
-    }
-  }
-  throw createError("Couldn't number the invoice; try again.", 409);
+      const count = await tx.invoice.count({ where: { userId: ctx.userId } });
+      if (count >= MAX_INVOICES) throw createError(`At most ${MAX_INVOICES} invoices per account`, 400);
+
+      const last = await tx.invoice.findFirst({
+        where: { userId: ctx.userId },
+        orderBy: { sequence: "desc" },
+        select: { sequence: true },
+      });
+      let sequence = (last?.sequence ?? 0) + 1;
+      const taken = async (number: string) =>
+        (await tx.invoice.count({ where: { userId: ctx.userId, number } })) > 0;
+      let number: string;
+      if (customNumber !== null) {
+        if (await taken(customNumber)) {
+          throw createError(`You already have an invoice numbered ${customNumber}.`, 409, "invoice_number_taken");
+        }
+        number = customNumber;
+      } else {
+        // A default number already given to an invoice by hand is skipped.
+        number = defaultInvoiceNumber(sequence);
+        while (await taken(number)) number = defaultInvoiceNumber(++sequence);
+      }
+
+      const created = await tx.invoice.create({
+        data: {
+          userId: ctx.userId,
+          projectId: project.id,
+          sequence,
+          number,
+          issueDate,
+          dueDate: dueDays === null ? null : addDays(issueDate, dueDays),
+          periodStart: range.start,
+          periodEnd,
+          timezone: range.timezone,
+          currency: sheet.currency,
+          projectName: project.name,
+          fromDetails: user.invoiceDetails ?? `${user.name}\n${user.email}`,
+          billTo: project.billTo ?? project.name,
+          notes: memo,
+          lines: lines as unknown as Prisma.InputJsonValue,
+          aiUsage: aiUsage === null ? Prisma.DbNull : (aiUsage as unknown as Prisma.InputJsonValue),
+          disclosure: p.disclosure,
+          billedSeconds: p.totals.billedSeconds,
+          total: p.totals.amount,
+        },
+      });
+      await recordAudit(tx, ctx, { entityType: "invoice", entityId: created.id, action: "create" });
+      return created;
+    },
+    { timeout: 15_000 }
+  );
 }
 
 export async function listInvoices(ctx: ServiceContext, opts: { projectId?: string } = {}) {
