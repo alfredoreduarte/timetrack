@@ -404,20 +404,42 @@ fi
 # (an MCP server's env, include_only) doesn't. When unsure, advise.
 # Only the root table counts ([profiles.x.shell_environment_policy] and
 # keys under other tables are other settings), and only the exact name.
+# Codex has two forms: the exclude list, and a filters map (NAME = "exclude").
+# It refuses a config that mixes them, so the advice follows the form in use.
+# Exit 0: excluded; 2: not, and filters are in use; 1: not.
 key_excluded() {
   [ -f "$CONFIG" ] || return 1
   awk '
     { sub(/#.*/, "") }
-    /^[[:space:]]*\[/ { intable = 1; top = ($0 ~ /^[[:space:]]*\[[[:space:]]*shell_environment_policy[[:space:]]*\]/); inarr = 0 }
+    /^[[:space:]]*\[/ {
+      intable = 1; inarr = 0
+      top = ($0 ~ /^[[:space:]]*\[[[:space:]]*shell_environment_policy[[:space:]]*\]/)
+      ftable = ($0 ~ /^[[:space:]]*\[[[:space:]]*shell_environment_policy[[:space:]]*\.[[:space:]]*filters[[:space:]]*\]/)
+      if (ftable) filters = 1
+    }
+    # filters as a key of the root table, or a dotted key before any table
+    (top && /^[[:space:]]*filters[[:space:]]*[.=]/) || (!intable && /^[[:space:]]*shell_environment_policy[[:space:]]*\.[[:space:]]*filters[[:space:]]*[.=]/) {
+      filters = 1
+      if ($0 ~ /["\047]?TIMETRACK_API_KEY["\047]?[[:space:]]*=[[:space:]]*["\047]exclude["\047]/) found = 1
+    }
+    ftable && /^[[:space:]]*["\047]?TIMETRACK_API_KEY["\047]?[[:space:]]*=[[:space:]]*["\047]exclude["\047]/ { found = 1 }
     !inarr && ((top && /^[[:space:]]*exclude[[:space:]]*=[[:space:]]*\[/) ||
                (!intable && /^[[:space:]]*shell_environment_policy[[:space:]]*\.[[:space:]]*exclude[[:space:]]*=[[:space:]]*\[/)) {
       inarr = 1; sub(/^[^[]*\[/, "")
     }
     inarr { if ($0 ~ /["\047]TIMETRACK_API_KEY["\047]/) found = 1; if ($0 ~ /\]/) inarr = 0 }
-    END { exit found ? 0 : 1 }
+    END { exit found ? 0 : (filters ? 2 : 1) }
   ' "$CONFIG" 2>/dev/null
 }
-if ! key_excluded; then
+if key_excluded; then
+  :
+elif [ $? -eq 2 ]; then
+  POLICY_NOTE="
+Recommended: keep your key out of the commands Codex runs. Your $CONFIG
+uses shell_environment_policy's filters (Codex won't load an exclude list
+next to them), so add this line to that filters table:
+  TIMETRACK_API_KEY = \"exclude\""
+else
   POLICY_NOTE="
 Recommended: keep your key out of the commands Codex runs. In $CONFIG,
 add \"TIMETRACK_API_KEY\" to shell_environment_policy's exclude list, or add:
