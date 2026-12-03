@@ -385,8 +385,7 @@ mv "$DEST/import-transcripts.mjs.download" "$DEST/import-transcripts.mjs"
 # show up in `env` and anything those commands log or pass on. Excluding it
 # in shell_environment_policy keeps it for the hooks and the MCP server only.
 # Config layers replace each other's lists, so that's for you to add where
-# it applies: this only says how (unless config.toml already names the key).
-POLICY_NOTE=""
+# it applies: this only says how.
 CONFIG="$CODEX_DIR/config.toml"
 # Hooks can also live inline in config.toml; Codex warns when a layer has both.
 # (Event tables: [[hooks.Stop]] and the like. Codex keeps which hooks you
