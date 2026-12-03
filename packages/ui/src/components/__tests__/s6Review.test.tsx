@@ -33,6 +33,21 @@ describe("S6 review fixes", () => {
     expect(new Date(last.endDate)).toEqual(new Date(2026, 10, 1));
   });
 
+  it("weeks start on Monday's real start even on a day whose midnight daylight saving skips", () => {
+    const tz = process.env.TZ;
+    process.env.TZ = "America/Santiago";
+    try {
+      // Sunday 2026-09-06 in Santiago: clocks jump from 00:00 to 01:00 (-04 to -03).
+      const now = new Date("2026-09-06T15:00:00Z");
+      expect(rangeFor("this-week", now)).toEqual({ startDate: "2026-08-31T04:00:00.000Z", endDate: "2026-09-07T03:00:00.000Z" });
+      expect(rangeFor("last-week", now)).toEqual({ startDate: "2026-08-24T04:00:00.000Z", endDate: "2026-08-31T04:00:00.000Z" });
+      // The day before, the same week.
+      expect(rangeFor("this-week", new Date("2026-09-05T15:00:00Z")).startDate).toBe("2026-08-31T04:00:00.000Z");
+    } finally {
+      process.env.TZ = tz;
+    }
+  });
+
   it("note events bump the board's note count", () => {
     const store = configureStore({ reducer: reducers });
     store.dispatch(timerFromSocket({ id: "t1", status: "running", noteCount: 0 } as unknown as Timer));
