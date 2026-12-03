@@ -24,25 +24,49 @@
 # a self-hosted server (set it when running this script, and in your shell).
 set -eu
 
+fail() {
+  printf 'TimeTrack: %s\n' "$1" >&2
+  exit 1
+}
+
+# Codex's home as an absolute path, exported, so every codex command below
+# (run from /, away from any project's config) and the hooks use the same one.
 CODEX_DIR="${CODEX_HOME:-$HOME/.codex}"
+mkdir -p "$CODEX_DIR" && CODEX_DIR=$(cd "$CODEX_DIR" && pwd -P) || fail "can't use $CODEX_DIR."
+export CODEX_HOME="$CODEX_DIR"
 DEST="$CODEX_DIR/timetrack"
 HOOKS="$CODEX_DIR/hooks.json"
 SOURCE="${TIMETRACK_SOURCE:-https://raw.githubusercontent.com/alfredoreduarte/timetrack/main/plugins/timetrack}"
-# An existing timetrack MCP server's URL (codex run from / so no project's
-# config is merged in; its JSON goes through stdin, never a command line).
+
+command -v curl >/dev/null 2>&1 || fail "curl is required."
+# Tried, not just looked up: a version manager's shim can be on PATH and
+# still fail to run.
+NODE_OK=""
+PYTHON_OK=""
+node -e 0 >/dev/null 2>&1 && NODE_OK=1
+python3 -c 0 >/dev/null 2>&1 && PYTHON_OK=1
+[ -n "$NODE_OK$PYTHON_OK" ] || fail "node or python3 is required to edit $HOOKS."
+HAS_CODEX=""
+command -v codex >/dev/null 2>&1 && HAS_CODEX=1
+
+# An existing timetrack MCP server's URL (its JSON goes through stdin, never
+# a command line; anything but a URL, like a broken parser's output, counts
+# as none).
 EXISTING_MCP=""
-if command -v codex >/dev/null 2>&1 && (cd / && codex mcp get timetrack >/dev/null 2>&1); then
-  EXISTING_MCP=$( (cd / && codex mcp get timetrack --json 2>/dev/null) | node -e '
-    let d = ""; process.stdin.on("data", (c) => (d += c)).on("end", () => {
-      try { const j = JSON.parse(d); process.stdout.write(String((j.transport && j.transport.url) || "")); } catch {}
-    });' 2>/dev/null || true)
-  if [ -z "$EXISTING_MCP" ]; then
+if [ -n "$HAS_CODEX" ] && (cd / && codex mcp get timetrack >/dev/null 2>&1); then
+  if [ -n "$NODE_OK" ]; then
+    EXISTING_MCP=$( (cd / && codex mcp get timetrack --json 2>/dev/null) | node -e '
+      let d = ""; process.stdin.on("data", (c) => (d += c)).on("end", () => {
+        try { const j = JSON.parse(d); process.stdout.write(String((j.transport && j.transport.url) || "")); } catch {}
+      });' 2>/dev/null) || EXISTING_MCP=""
+  else
     EXISTING_MCP=$( (cd / && codex mcp get timetrack --json 2>/dev/null) | python3 -c 'import json, sys
 try:
     print((json.load(sys.stdin).get("transport") or {}).get("url") or "", end="")
 except Exception:
-    pass' 2>/dev/null || true)
+    pass' 2>/dev/null) || EXISTING_MCP=""
   fi
+  case "$EXISTING_MCP" in http://*|https://*) EXISTING_MCP="${EXISTING_MCP%/}" ;; *) EXISTING_MCP="" ;; esac
 fi
 # The API: TIMETRACK_API_URL when set; else the one a previous run saved (a
 # rerun never switches a self-hosted setup to the hosted one); else the one
@@ -62,20 +86,6 @@ else
   API="https://api.track.alfredo.re"
 fi
 API="${API%/}"
-
-fail() {
-  printf 'TimeTrack: %s\n' "$1" >&2
-  exit 1
-}
-
-command -v curl >/dev/null 2>&1 || fail "curl is required."
-# Tried, not just looked up: a version manager's shim can be on PATH and
-# still fail to run.
-NODE_OK=""
-PYTHON_OK=""
-node -e 0 >/dev/null 2>&1 && NODE_OK=1
-python3 -c 0 >/dev/null 2>&1 && PYTHON_OK=1
-[ -n "$NODE_OK$PYTHON_OK" ] || fail "node or python3 is required to edit $HOOKS."
 
 # 1. Download the hook script and the history importer it runs on the first
 # session, and check both. They replace the installed copies only once
@@ -317,14 +327,16 @@ printf '%s\n' "$API" >"$DEST/api-url"
 # and stays as it is; if it points at another API than this setup uses, the
 # fix is printed (removing it would also drop its settings).
 MCP_CMD="codex mcp add timetrack --url $API/mcp --bearer-token-env-var TIMETRACK_API_KEY"
-if command -v codex >/dev/null 2>&1; then
-  if [ -n "$EXISTING_MCP" ] && [ "${EXISTING_MCP%/}" != "$API/mcp" ]; then
+if [ -n "$HAS_CODEX" ]; then
+  if [ -n "$EXISTING_MCP" ] && [ "$EXISTING_MCP" != "$API/mcp" ]; then
     MCP_NOTE="Your timetrack MCP server points at $EXISTING_MCP, not $API/mcp, which the hooks use.
 It was left as it is; to point it here (its other settings would go):
   codex mcp remove timetrack && $MCP_CMD"
   elif (cd / && codex mcp get timetrack >/dev/null 2>&1); then
     MCP_NOTE="The timetrack MCP server was already set up; left as it is."
-  elif codex mcp add timetrack --url "$API/mcp" --bearer-token-env-var TIMETRACK_API_KEY >/dev/null 2>&1; then
+  # From / like the checks above: a codex that can't run there fails here
+  # too, rather than overwrite a server the checks couldn't see.
+  elif (cd / && codex mcp add timetrack --url "$API/mcp" --bearer-token-env-var TIMETRACK_API_KEY >/dev/null 2>&1); then
     MCP_NOTE="Added the timetrack MCP server."
   else
     MCP_NOTE="Couldn't add the MCP server; run: $MCP_CMD"
