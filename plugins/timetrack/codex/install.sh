@@ -114,11 +114,21 @@ else
   API_DEFAULT=1
 fi
 API="${API%/}"
-# Undecided: the hosted API is only a guess when codex couldn't be asked
-# about an existing server, or there is one and its API couldn't be read.
-# Then nothing is saved or imported on that guess.
-UNDECIDED=""
-if [ -n "$API_DEFAULT" ] && { [ -z "$CODEX_OK" ] || [ -n "$MCP_FOUND" ]; }; then UNDECIDED=1; fi
+# The hosted API is only a guess when there's a timetrack MCP server whose
+# API couldn't be read (codex couldn't be asked, or it doesn't say). Then
+# nothing is installed on that guess: the hooks would send your sessions
+# (and 30 days of history) there.
+if [ -n "$API_DEFAULT" ]; then
+  if [ -n "$MCP_FOUND" ]; then
+    WHY="Your timetrack MCP server doesn't say which API it uses"
+  elif [ -z "$CODEX_OK" ] && [ -f "$CODEX_DIR/config.toml" ] \
+    && grep -Eq '^[[:space:]]*\[[[:space:]]*mcp_servers[[:space:]]*\.[[:space:]]*"?timetrack"?[[:space:]]*[].]' "$CODEX_DIR/config.toml"; then
+    WHY="Your config.toml has a timetrack MCP server, and codex didn't run to say which API it uses"
+  else
+    WHY=""
+  fi
+  [ -z "$WHY" ] || fail "$WHY. Run this again with TIMETRACK_API_URL set to that API (https://api.track.alfredo.re if it's the hosted one). Nothing was changed."
+fi
 
 # 1. Download the hook script and the history importer it runs on the first
 # session, and check both. They replace the installed copies only once
@@ -347,16 +357,18 @@ fi
 # Whether shell_environment_policy's exclude list (one line or several)
 # names the key. Only that keeps it out of commands: naming it elsewhere
 # (an MCP server's env, include_only) doesn't. When unsure, advise.
+# Only the root table counts ([profiles.x.shell_environment_policy] and
+# keys under other tables are other settings), and only the exact name.
 key_excluded() {
   [ -f "$CONFIG" ] || return 1
   awk '
     { sub(/#.*/, "") }
-    /^[[:space:]]*\[/ { table = $0; inarr = 0 }
-    !inarr && ((table ~ /shell_environment_policy[[:space:]]*\]/ && /^[[:space:]]*exclude[[:space:]]*=[[:space:]]*\[/) ||
-               /^[[:space:]]*shell_environment_policy[[:space:]]*\.[[:space:]]*exclude[[:space:]]*=[[:space:]]*\[/) {
+    /^[[:space:]]*\[/ { intable = 1; top = ($0 ~ /^[[:space:]]*\[[[:space:]]*shell_environment_policy[[:space:]]*\]/); inarr = 0 }
+    !inarr && ((top && /^[[:space:]]*exclude[[:space:]]*=[[:space:]]*\[/) ||
+               (!intable && /^[[:space:]]*shell_environment_policy[[:space:]]*\.[[:space:]]*exclude[[:space:]]*=[[:space:]]*\[/)) {
       inarr = 1; sub(/^[^[]*\[/, "")
     }
-    inarr { if ($0 ~ /TIMETRACK_API_KEY/) found = 1; if ($0 ~ /\]/) inarr = 0 }
+    inarr { if ($0 ~ /["\047]TIMETRACK_API_KEY["\047]/) found = 1; if ($0 ~ /\]/) inarr = 0 }
     END { exit found ? 0 : 1 }
   ' "$CONFIG" 2>/dev/null
 }
@@ -369,11 +381,8 @@ add \"TIMETRACK_API_KEY\" to shell_environment_policy's exclude list, or add:
 fi
 
 # The API the hooks talk to, saved next to them for sessions started
-# without TIMETRACK_API_URL set (and for the next run of this script). Not
-# when it's undecided: a later run can still pick the right one.
-if [ -z "$UNDECIDED" ]; then
-  printf '%s\n' "$API" >"$DEST/api-url"
-fi
+# without TIMETRACK_API_URL set (and for the next run of this script).
+printf '%s\n' "$API" >"$DEST/api-url"
 
 # 4. The MCP server. One named timetrack that's already there is the user's
 # and stays as it is; if it points at another API than this setup uses, the
@@ -388,12 +397,13 @@ if [ -z "$HAS_CODEX" ]; then
 elif [ -z "$CODEX_OK" ]; then
   MCP_NOTE="codex didn't run (or couldn't read its config.toml), so the MCP server wasn't set up; once it does, rerun this or $MCP_CHECK"
 else
-  if [ -n "$UNDECIDED" ]; then
-    MCP_NOTE="Your timetrack MCP server was left as it is. Which API it uses couldn't be read from it:
-rerun this with TIMETRACK_API_URL set to that API."
-  elif [ -n "$EXISTING_MCP" ] && [ "$EXISTING_MCP" != "$API/mcp" ]; then
+  if [ -n "$EXISTING_MCP" ] && [ "$EXISTING_MCP" != "$API/mcp" ]; then
     MCP_NOTE="Your timetrack MCP server points at $EXISTING_MCP, not $API/mcp, which the hooks use.
 It was left as it is; to point it here (its other settings would go):
+  codex mcp remove timetrack && $MCP_CMD"
+  elif [ -n "$EXISTING_ENV_API" ] && [ "$EXISTING_ENV_API" != "$API" ]; then
+    MCP_NOTE="Your timetrack MCP server is set up with TIMETRACK_API_URL=$EXISTING_ENV_API, not $API, which the hooks use.
+It was left as it is; to point it here, give it --env TIMETRACK_API_URL=$API, or replace it (its other settings would go):
   codex mcp remove timetrack && $MCP_CMD"
   elif (cd / && codex mcp get timetrack >/dev/null 2>&1); then
     MCP_NOTE="The timetrack MCP server was already set up; left as it is."
@@ -428,10 +438,6 @@ elif [ -f "$DEST/data/history-imported" ]; then
   :
 elif ! node -e 'process.exit(typeof fetch === "function" ? 0 : 1)' >/dev/null 2>&1; then
   IMPORT_NOTE="Past sessions aren't imported: that needs Node 18 or newer."
-elif [ -n "$UNDECIDED" ]; then
-  # Which API isn't settled, so 30 days of sessions don't go to the hosted
-  # one on a guess.
-  IMPORT_NOTE="Past sessions weren't imported yet: rerun this with TIMETRACK_API_URL set (or once codex runs)."
 elif [ -n "${TIMETRACK_API_KEY:-}" ]; then
   mkdir -p "$DEST/data"
   # Its own marker, not the hook's: the first session after you trust the
@@ -467,10 +473,6 @@ else
 $IMPORT_NOTE"
 fi
 
-if [ -n "$UNDECIDED" ]; then
-  API_NOTE="$API_NOTE
-Until you rerun this with TIMETRACK_API_URL set (or with codex working), the hooks use $API."
-fi
 
 cat <<EOF
 TimeTrack hooks installed in $HOOKS.
