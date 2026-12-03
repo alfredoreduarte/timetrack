@@ -24,6 +24,10 @@
 # a self-hosted server (set it when running this script, and in your shell).
 set -eu
 
+# Everything below is one function, called on the last line: a download cut
+# off partway (curl | sh) is then a syntax error, and none of it runs.
+main() {
+
 fail() {
   printf 'TimeTrack: %s\n' "$1" >&2
   exit 1
@@ -506,3 +510,6 @@ $MCP_NOTE$API_NOTE$POLICY_NOTE$HOOKS_NOTE
 
 $STEPS
 EOF
+}
+
+main "$@"
