@@ -1,7 +1,7 @@
 {
   "name": "timetrack",
   "displayName": "TimeTrack",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Automatic billable-time tracking for Claude Code: a pausable timer per session, auto-pause when the agent goes idle, projects matched by repository, and TimeTrack MCP tools to edit entries, log work notes and build client timesheets.",
   "author": { "name": "TimeTrack", "url": "https://track.alfredo.re" },
   "homepage": "https://track.alfredo.re",
