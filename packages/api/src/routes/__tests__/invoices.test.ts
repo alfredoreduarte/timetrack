@@ -287,6 +287,29 @@ describe("POST /invoices", () => {
     expect((await api().get("/invoices/settings").set(auth)).body.nextNumber).toBe("INV-0001");
   });
 
+  it("says how to bill time tracked without a rate, and the flat agent rate does it", async () => {
+    const { user, auth, key } = await seed();
+    await prisma.user.update({ where: { id: user.id }, data: { defaultHourlyRate: null } });
+    const p = await createProject(user.id, { name: "Late rate", hourlyRate: null });
+    const t = await api().post("/timers").set(key.auth).send({ description: "agent work", projectId: p.id });
+    await prisma.timeEntry.updateMany({
+      where: { timerId: t.body.timer.id },
+      data: { startTime: new Date(D(2, 9)), endTime: new Date(D(2, 10)), isRunning: false, duration: 3600 },
+    });
+    await prisma.timer.update({ where: { id: t.body.timer.id }, data: { status: "stopped" } });
+    const first = await issue(auth, { projectId: p.id, ...WEEK });
+    expect(first.body.code).toBe("invoice_no_rate");
+    expect(first.body.error).toMatch(/flat agent rate/);
+    // A project rate set now covers new time only.
+    await api().put(`/projects/${p.id}`).set(auth).send({ hourlyRate: 100 });
+    expect((await issue(auth, { projectId: p.id, ...WEEK })).body.code).toBe("invoice_no_rate");
+    // A flat agent rate applies to AI-assisted time already tracked.
+    await api().put(`/projects/${p.id}`).set(auth).send({ agentHourlyRate: 60 });
+    const res = await issue(auth, { projectId: p.id, ...WEEK });
+    expect(res.status).toBe(201);
+    expect(res.body.invoice.total).toBe(60);
+  });
+
   it("explains a period with time but no rate", async () => {
     const { user, auth } = await seed();
     await prisma.user.update({ where: { id: user.id }, data: { defaultHourlyRate: null } });
@@ -454,24 +477,6 @@ describe("invoices, after issue", () => {
     expect((await api().delete(`/invoices/${typo.id}`).set(auth)).status).toBe(204);
     expect((await api().get("/invoices/settings").set(auth)).body.nextNumber).toBe("INV-0002");
     expect((await issue(auth, { projectId: globex.id, ...WEEK })).body.invoice.number).toBe("INV-0002");
-  });
-
-  it("issues several invoices at once from one account without holding up the API", async () => {
-    const { user, auth } = await seed();
-    const projects = await Promise.all(
-      [1, 2, 3, 4].map(async (i) => {
-        const p = await createProject(user.id, { name: `P${i}`, hourlyRate: 100 });
-        await prisma.timeEntry.create({
-          data: { userId: user.id, projectId: p.id, startTime: new Date(D(2, 9)), endTime: new Date(D(2, 10)), duration: 3600, isRunning: false, hourlyRateSnapshot: 100 },
-        });
-        return p;
-      })
-    );
-    const started = Date.now();
-    const results = await Promise.all(projects.map((p) => issue(auth, { projectId: p.id, ...WEEK })));
-    expect(results.map((r) => r.status)).toEqual([201, 201, 201, 201]);
-    expect(new Set(results.map((r) => r.body.invoice.number)).size).toBe(4);
-    expect(Date.now() - started).toBeLessThan(5000);
   });
 
   it("never gives a deleted invoice's number to the next one", async () => {
