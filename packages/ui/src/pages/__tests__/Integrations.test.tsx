@@ -36,7 +36,7 @@ describe("Integrations", () => {
     expect(snippet("Install command")).toMatch(
       /^curl -fsSL https:\/\/raw\.githubusercontent\.com\/alfredoreduarte\/timetrack\/main\/plugins\/timetrack\/codex\/install\.sh \| (TIMETRACK_API_URL=\S+ )?sh$/
     );
-    expect(snippet("Shell profile lines")).toMatch(/^export TIMETRACK_API_KEY=tt_your_key/);
+    expect(snippet("Shell profile lines")).toMatch(/^case \$- in \*i\*\) export TIMETRACK_API_KEY=tt_your_key( TIMETRACK_API_URL=\S+)? ;; esac$/);
     expect(screen.getByText("3. Trust the hooks and start a session")).toBeInTheDocument();
     expect(snippet("Import command")).toContain("node ~/.codex/timetrack/import-transcripts.mjs --agent codex --dry-run");
     fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
@@ -57,7 +57,7 @@ describe("Integrations", () => {
     renderWithProviders(<Integrations />);
     expect(screen.getByRole("button", { name: "Codex" })).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(screen.getByRole("button", { name: "Create key" }));
-    await waitFor(() => expect(snippet("Shell profile lines")).toMatch(/^export TIMETRACK_API_KEY=tt_new_key/));
+    await waitFor(() => expect(snippet("Shell profile lines")).toMatch(/^case \$- in \*i\*\) export TIMETRACK_API_KEY=tt_new_key/));
     expect(body).toEqual({ name: "Codex", aiByDefault: true });
   });
 

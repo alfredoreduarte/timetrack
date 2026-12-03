@@ -33,6 +33,16 @@ fail() {
   exit 1
 }
 
+# An http(s) URL with its scheme in lowercase (schemes are case-insensitive)
+# and no trailing slash; anything else prints nothing.
+normalize_url() {
+  case "$1" in
+    [Hh][Tt][Tt][Pp]://* | [Hh][Tt][Tt][Pp][Ss]://*)
+      u="$(printf '%s' "${1%%://*}" | tr 'A-Z' 'a-z')://${1#*://}"
+      printf '%s' "${u%/}" ;;
+  esac
+}
+
 # Codex's home as an absolute path, exported, so every codex command below
 # (run from /, away from any project's config) and the hooks use the same one.
 CODEX_DIR="${CODEX_HOME:-$HOME/.codex}"
@@ -93,8 +103,8 @@ except Exception:
   EXISTING_MCP=$(printf '%s\n' "$FIELDS" | sed -n 1p)
   EXISTING_ENV_API=$(printf '%s\n' "$FIELDS" | sed -n 2p)
   EXISTING_BEARER=$(printf '%s\n' "$FIELDS" | sed -n 3p)
-  case "$EXISTING_MCP" in http://*|https://*) EXISTING_MCP="${EXISTING_MCP%/}" ;; *) EXISTING_MCP="" ;; esac
-  case "$EXISTING_ENV_API" in http://*|https://*) EXISTING_ENV_API="${EXISTING_ENV_API%/}" ;; *) EXISTING_ENV_API="" ;; esac
+  EXISTING_MCP=$(normalize_url "$EXISTING_MCP")
+  EXISTING_ENV_API=$(normalize_url "$EXISTING_ENV_API")
 fi
 # The API: TIMETRACK_API_URL when set; else the one a previous run saved (a
 # rerun never switches a self-hosted setup to the hosted one); else the one
@@ -124,12 +134,9 @@ fi
 API="${API%/}"
 # Saved for the hooks, which send the key with every request: never without
 # a scheme (curl would use plain http).
-# (Schemes are case-insensitive; saved in lowercase.)
-case "$API" in
-  [Hh][Tt][Tt][Pp]://* | [Hh][Tt][Tt][Pp][Ss]://*)
-    API="$(printf '%s' "${API%%://*}" | tr 'A-Z' 'a-z')://${API#*://}" ;;
-  *) fail "TIMETRACK_API_URL must start with https:// or http:// (got $API). Nothing was changed." ;;
-esac
+NORMALIZED=$(normalize_url "$API")
+[ -n "$NORMALIZED" ] || fail "TIMETRACK_API_URL must start with https:// or http:// (got $API). Nothing was changed."
+API="$NORMALIZED"
 # Whether config.toml may define a timetrack MCP server, however it's
 # written (tables, quoted keys, inline tables, dotted keys): it mentions
 # mcp_servers and has a key named timetrack. Used when codex can't be asked,
@@ -501,11 +508,12 @@ Codex skips new hooks until you do.${IMPORT_NOTE:+
 $IMPORT_NOTE}"
 else
   URL_LINE=""
-  [ "$API" = "https://api.track.alfredo.re" ] || URL_LINE="
-       export TIMETRACK_API_URL=$API"
+  [ "$API" = "https://api.track.alfredo.re" ] || URL_LINE=" TIMETRACK_API_URL=$API"
   STEPS="Two more steps:
-  1. Put your API key (TimeTrack → Integrations) in ~/.zshrc or ~/.bashrc (not ~/.zshenv):
-       export TIMETRACK_API_KEY=tt_...$URL_LINE
+  1. Put your API key (TimeTrack → Integrations) in ~/.zshrc or ~/.bashrc
+     (not ~/.zshenv), for the shells you type in only, not the ones Codex
+     runs commands in:
+       case \$- in *i*) export TIMETRACK_API_KEY=tt_...$URL_LINE ;; esac
   2. Open a new terminal, start codex and run /hooks: trust the TimeTrack
      hooks. Codex skips new hooks until you do.
 $IMPORT_NOTE"
