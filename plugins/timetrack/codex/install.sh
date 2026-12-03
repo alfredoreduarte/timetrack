@@ -124,9 +124,11 @@ fi
 API="${API%/}"
 # Saved for the hooks, which send the key with every request: never without
 # a scheme (curl would use plain http).
+# (Schemes are case-insensitive; saved in lowercase.)
 case "$API" in
-  http://*|https://*) ;;
-  *) fail "TIMETRACK_API_URL must start with https:// (got $API). Nothing was changed." ;;
+  [Hh][Tt][Tt][Pp]://* | [Hh][Tt][Tt][Pp][Ss]://*)
+    API="$(printf '%s' "${API%%://*}" | tr 'A-Z' 'a-z')://${API#*://}" ;;
+  *) fail "TIMETRACK_API_URL must start with https:// or http:// (got $API). Nothing was changed." ;;
 esac
 # Whether config.toml may define a timetrack MCP server, however it's
 # written (tables, quoted keys, inline tables, dotted keys): it mentions
