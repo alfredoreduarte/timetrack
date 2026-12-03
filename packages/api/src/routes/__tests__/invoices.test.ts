@@ -310,6 +310,29 @@ describe("POST /invoices", () => {
     expect(res.body.invoice.total).toBe(60);
   });
 
+  it("asks before billing hours that have no rate at $0, but not hours rated $0 on purpose", async () => {
+    const { user, auth, acme } = await seed();
+    // Acme's week bills $400; add an unrated hour (tracked before any rate) on Thursday.
+    await prisma.timeEntry.create({
+      data: { userId: user.id, projectId: acme.id, startTime: new Date(D(5, 9)), endTime: new Date(D(5, 10)), duration: 3600, isRunning: false, hourlyRateSnapshot: null },
+    });
+    const refused = await issue(auth, { projectId: acme.id, ...WEEK });
+    expect(refused.status).toBe(409);
+    expect(refused.body.code).toBe("invoice_unrated");
+    expect(refused.body.details).toEqual({ unratedSeconds: 3600 });
+    expect(refused.body.error).toMatch(/^1 h in this period were tracked without a rate/);
+    const issued = await issue(auth, { projectId: acme.id, ...WEEK, allowUnrated: true });
+    expect(issued.status).toBe(201);
+    expect(issued.body.invoice.total).toBe(400);
+    expect(issued.body.invoice.lines).toContainEqual(expect.objectContaining({ date: "2026-03-05", rate: 0, amount: 0, billedSeconds: 3600 }));
+    // A $0 rate set on purpose (pro bono work, say) isn't asked about.
+    const globex = await prisma.project.findFirstOrThrow({ where: { name: "Globex", userId: user.id } });
+    await prisma.timeEntry.create({
+      data: { userId: user.id, projectId: globex.id, startTime: new Date(D(5, 9)), endTime: new Date(D(5, 10)), duration: 3600, isRunning: false, hourlyRateSnapshot: 0 },
+    });
+    expect((await issue(auth, { projectId: globex.id, ...WEEK })).status).toBe(201);
+  });
+
   it("explains a period with time but no rate", async () => {
     const { user, auth } = await seed();
     await prisma.user.update({ where: { id: user.id }, data: { defaultHourlyRate: null } });

@@ -135,6 +135,8 @@ export interface CreateInvoiceInput {
   allowOverlap?: boolean;
   /** Start where earlier invoices that bill the start of the period stop. */
   continue?: boolean;
+  /** Issue even though some of the time has no rate (it bills at $0). */
+  allowUnrated?: boolean;
 }
 
 /** Advisory lock space for issuing invoices (one lock per account). */
@@ -258,6 +260,33 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
         400,
         "invoice_no_rate"
       );
+    }
+    // Some of it without a rate (tracked before one was set): those hours
+    // would go out at $0 and the period would count as billed, so that's
+    // only done when asked. A rate set to 0 on purpose is not this.
+    if (!input.allowUnrated) {
+      const zero = p.lines.filter((l) => l.rate === 0 && l.billedSeconds > 0);
+      if (zero.length > 0) {
+        const unrated = new Set(
+          (
+            await prisma.timeEntry.findMany({
+              where: { userId: ctx.userId, id: { in: zero.flatMap((l) => l.entryIds) }, hourlyRateSnapshot: null },
+              select: { id: true },
+            })
+          ).map((e) => e.id)
+        );
+        const unratedSeconds = zero.filter((l) => l.entryIds.some((id) => unrated.has(id))).reduce((sum, l) => sum + l.billedSeconds, 0);
+        if (unratedSeconds > 0) {
+          const hours = Math.round((unratedSeconds / 3600) * 100) / 100;
+          const error = createError(
+            `${hours} h in this period were tracked without a rate and would be billed at $0. Set a flat agent rate on the project for AI-assisted time, or move those entries to a project or task with a rate; or issue anyway (allowUnrated) to bill them at $0.`,
+            409,
+            "invoice_unrated"
+          );
+          error.details = { unratedSeconds };
+          throw error;
+        }
+      }
     }
     const lines = invoiceLines(p, sheet.currency);
     // Invoices bill time. AI usage a project passes through stays on its
