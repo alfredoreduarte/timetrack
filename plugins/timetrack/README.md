@@ -58,7 +58,10 @@ timesheets.
 
 ## Codex
 
-The OpenAI Codex CLI runs the same hook script.
+The OpenAI Codex CLI runs the same hook script, set up by the script below.
+Don't add this Claude Code plugin to Codex with `codex plugin add`: its hooks
+would report Codex sessions as Claude Code's, and its MCP settings are Claude
+Code's.
 
 1. Put your API key in `~/.zshrc` or `~/.bashrc` (not `~/.zshenv`) —
    create one in TimeTrack under **Integrations** — for the shells you type
