@@ -205,6 +205,7 @@ router.get(
         agentHourlyRate: true,
         includeAiCosts: true,
         aiCostMarkupPercent: true,
+        billTo: true,
         isActive: true,
         createdAt: true,
         updatedAt: true,

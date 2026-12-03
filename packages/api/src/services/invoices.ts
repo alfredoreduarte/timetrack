@@ -253,7 +253,11 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
     }
     // What the invoice bills: its time (AI usage stays on the timesheet).
     if (p.totals.timeAmount <= 0) {
-      throw createError("This time has no rate: set an hourly rate for the project (or a default one in Settings) first.", 400, "invoice_no_rate");
+      throw createError(
+        "This time was tracked without an hourly rate, and a rate is taken when time is tracked, so setting one now only covers new time. To bill it, set a flat agent rate on the project for AI-assisted time, or move the entries to a project or task with a rate.",
+        400,
+        "invoice_no_rate"
+      );
     }
     const lines = invoiceLines(p, sheet.currency);
     // Invoices bill time. AI usage a project passes through stays on its
