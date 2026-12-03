@@ -69,6 +69,17 @@ describe("Integrations", () => {
     expect(screen.getByText(/Waiting for your first session… open Codex/)).toBeInTheDocument();
   });
 
+  it("doesn't count imported past sessions as connected", async () => {
+    window.history.pushState({}, "", "/integrations?agent=codex");
+    withTimers([
+      { ...timer("t1", "codex"), createdVia: "import" },
+      { ...timer("t2", "codex"), createdVia: "import" },
+    ]);
+    renderWithProviders(<Integrations />);
+    expect(await screen.findByText(/Waiting for your first session… open Codex in any repository\. \(2 past sessions imported so far\.\)/)).toBeInTheDocument();
+    expect(screen.queryByText(/Connected/)).not.toBeInTheDocument();
+  });
+
   it("shows Codex as connected once a Codex session is tracked", async () => {
     window.history.pushState({}, "", "/integrations?agent=codex");
     withTimers([timer("t1", "codex"), timer("t2", "claude_code")]);

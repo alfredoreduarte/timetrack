@@ -254,21 +254,24 @@ mv "$DEST/import-transcripts.mjs.download" "$DEST/import-transcripts.mjs"
 
 # 3. Codex passes your environment to the commands it runs, so the key would
 # show up in `env` and anything those commands log or pass on. Excluding it
-# there keeps it for the hooks and the MCP server only. A config.toml that already sets
-# a shell_environment_policy is left alone, with a note: only a TOML parser
-# could edit it safely.
+# there keeps it for the hooks and the MCP server only. A config.toml that
+# already sets a top-level shell_environment_policy is left alone, with a
+# note: only a TOML parser could edit it safely. Keys may be quoted in TOML.
 CONFIG="$CODEX_DIR/config.toml"
-# Only an active top-level policy counts: not a comment, not a profile's.
-if [ -f "$CONFIG" ] && grep -Eq '^[[:space:]]*(\[[[:space:]]*shell_environment_policy[[:space:]]*[].]|shell_environment_policy[[:space:]]*[.=])' "$CONFIG"; then
-  if grep -E '^[[:space:]]*(shell_environment_policy[[:space:]]*\.[[:space:]]*)?exclude[[:space:]]*=' "$CONFIG" | grep -q 'TIMETRACK_API_KEY'; then
-    POLICY_NOTE=""
-  else
+Q="[\"']?"
+POLICY_RE="^[[:space:]]*(\\[[[:space:]]*${Q}shell_environment_policy${Q}[[:space:]]*[].]|${Q}shell_environment_policy${Q}[[:space:]]*[.=])"
+EXCLUDE_RE="^[[:space:]]*(${Q}shell_environment_policy${Q}[[:space:]]*\\.[[:space:]]*)?${Q}exclude${Q}[[:space:]]*="
+POLICY_NOTE=""
+if [ -f "$CONFIG" ] && grep -Eq "$POLICY_RE" "$CONFIG"; then
+  if ! grep -E "$EXCLUDE_RE" "$CONFIG" | grep -q 'TIMETRACK_API_KEY'; then
     POLICY_NOTE="
 Your config.toml sets a shell_environment_policy, so it was left as it is.
 Add \"TIMETRACK_API_KEY\" to its exclude list, to keep your key out of the
 environment of the commands Codex runs."
   fi
 else
+  BACKUP="$DEST/config.toml.before-timetrack-edit"
+  [ -f "$CONFIG" ] && cp "$CONFIG" "$BACKUP"
   # Starts on a line of its own even if the file doesn't end with a newline.
   if [ -s "$CONFIG" ] && [ -n "$(tail -c 1 "$CONFIG")" ]; then echo >>"$CONFIG"; fi
   cat >>"$CONFIG" <<'EOF'
@@ -278,7 +281,36 @@ else
 [shell_environment_policy]
 exclude = ["TIMETRACK_API_KEY"]
 EOF
-  POLICY_NOTE=""
+  # A config this script misread would no longer load; where python3 can
+  # parse TOML, check, and put the original back if it doesn't.
+  if python3 -c 'import tomllib' >/dev/null 2>&1 \
+    && ! python3 -c 'import sys, tomllib; tomllib.load(open(sys.argv[1], "rb"))' "$CONFIG" >/dev/null 2>&1; then
+    if [ -f "$BACKUP" ]; then cat "$BACKUP" >"$CONFIG"; else rm -f "$CONFIG"; fi
+    POLICY_NOTE="
+TimeTrack couldn't add its shell_environment_policy to your config.toml,
+which was left as it was. Add \"TIMETRACK_API_KEY\" to its exclude list, to
+keep your key out of the environment of the commands Codex runs."
+  fi
+  rm -f "$BACKUP"
+fi
+# Profiles, and an admin's system config, that set their own exclude list
+# replace this one when they apply: say so. (A project's .codex/config.toml
+# can do the same; the README says it.)
+OTHERS=""
+for f in "$CODEX_DIR"/*.config.toml /etc/codex/config.toml; do
+  if [ -f "$f" ] && [ "$f" != "$CONFIG" ] && grep -Eq "$EXCLUDE_RE" "$f"; then
+    OTHERS="$OTHERS
+  $f"
+  fi
+done
+if [ -f "$CONFIG" ] && grep -Eq "^[[:space:]]*\\[[[:space:]]*${Q}profiles${Q}[[:space:]]*\\..*shell_environment_policy" "$CONFIG"; then
+  OTHERS="$OTHERS
+  $CONFIG (a profile's policy)"
+fi
+if [ -n "$OTHERS" ]; then
+  POLICY_NOTE="$POLICY_NOTE
+These set their own shell_environment_policy, which replaces TimeTrack's
+exclude list whenever they apply; add \"TIMETRACK_API_KEY\" to theirs too:$OTHERS"
 fi
 
 # 4. The MCP server, unless one named timetrack is already there.
@@ -295,8 +327,8 @@ else
   MCP_NOTE="codex isn't on your PATH; to add the MCP server, run: $MCP_CMD"
 fi
 
-# 5. Past sessions, now if the key is set (needs Node 18+). The lock and the
-# marker are the hook's, so the two never import at once or twice.
+# 5. Past sessions, now if the key is set (needs Node 18+). The lock is the
+# hook's, so the two never import at once.
 IMPORT_NOTE="Your last 30 days of Codex sessions are imported on the first session after that."
 if [ "${TIMETRACK_IMPORT_HISTORY:-true}" != "true" ]; then
   IMPORT_NOTE=""
@@ -304,11 +336,15 @@ elif ! node -e 'process.exit(typeof fetch === "function" ? 0 : 1)' >/dev/null 2>
   IMPORT_NOTE="Past sessions aren't imported: that needs Node 18 or newer."
 elif [ -n "${TIMETRACK_API_KEY:-}" ]; then
   mkdir -p "$DEST/data"
-  if [ -f "$DEST/data/history-imported" ]; then
+  # Its own marker, not the hook's: the first session after you trust the
+  # hooks still imports, picking up sessions run before that (they weren't
+  # tracked live: Codex skips untrusted hooks). Imports are keyed by
+  # session, so that never counts a session twice.
+  if [ -f "$DEST/data/installed-import" ]; then
     IMPORT_NOTE=""
   elif mkdir "$DEST/data/import.lock" 2>/dev/null; then
     echo "Importing your last 30 days of Codex sessions..."
-    if TIMETRACK_API_URL="$API" node "$DEST/import-transcripts.mjs" --agent codex --days 30 --mark "$DEST/data/history-imported"; then
+    if TIMETRACK_API_URL="$API" node "$DEST/import-transcripts.mjs" --agent codex --days 30 --mark "$DEST/data/installed-import"; then
       IMPORT_NOTE=""
     else
       IMPORT_NOTE="The import didn't finish; it runs again on your first Codex session."

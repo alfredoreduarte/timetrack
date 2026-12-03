@@ -84,8 +84,12 @@ const Integrations: React.FC = () => {
   const base = apiBase();
   const customApi = base !== DEFAULT_API;
   // Codex sessions on the Codex steps; on Claude Code's, any agent session
-  // but Codex's (MCP clients included, as before).
-  const sessions = (agentTimers ?? []).filter((t) => (agent === "codex" ? t.agent === "codex" : t.agent !== "codex"));
+  // but Codex's (MCP clients included, as before). Only sessions tracked
+  // live say the hooks work: imported past ones (the Codex installer imports
+  // before the hooks are trusted) are counted apart.
+  const mine = (agentTimers ?? []).filter((t) => (agent === "codex" ? t.agent === "codex" : t.agent !== "codex"));
+  const sessions = mine.filter((t) => t.createdVia !== "import");
+  const imported = mine.length - sessions.length;
   const connected = sessions.length > 0;
   const keyText = token ?? "tt_your_key";
   const codexEnv = `export TIMETRACK_API_KEY=${keyText}${customApi ? `\nexport TIMETRACK_API_URL=${base}` : ""}`;
@@ -160,7 +164,7 @@ const Integrations: React.FC = () => {
             />
             <p className="text-xs text-gray-500">
               It adds TimeTrack's hooks to <code>~/.codex/hooks.json</code> (your other hooks stay as they are) and the TimeTrack MCP
-              server, keeps your key out of the environment of the commands Codex runs, and imports your last 30 days of Codex
+              server, keeps your key out of the environment of the commands Codex runs (by default; see the README for profiles), and imports your last 30 days of Codex
               sessions. The hooks send only the session id, folder and git repo — never prompts or code.
             </p>
           </li>
@@ -185,6 +189,7 @@ const Integrations: React.FC = () => {
           ) : (
             <p className="text-sm text-gray-600" aria-live="polite">
               Waiting for your first session… open {name} in any repository.
+              {imported > 0 && ` (${imported} past session${imported === 1 ? "" : "s"} imported so far.)`}
             </p>
           )}
         </li>
