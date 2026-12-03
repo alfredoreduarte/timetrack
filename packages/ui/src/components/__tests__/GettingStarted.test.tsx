@@ -40,10 +40,10 @@ describe("GettingStarted", () => {
     respond(0, 0);
     renderWithProviders(<GettingStarted />, { store: storeFor({ defaultHourlyRate: null }) });
     expect(await screen.findByText("0 of 4 done")).toBeInTheDocument();
-    for (const step of ["Connect Claude Code", "Add a client project", "Set your rate", "Send a timesheet"]) {
+    for (const step of ["Connect your agents", "Add a client project", "Set your rate", "Send a timesheet"]) {
       expect(screen.getByText(step)).toBeInTheDocument();
     }
-    expect(screen.getByText("Connect Claude Code").closest("a")).toHaveAttribute("href", "/integrations");
+    expect(screen.getByText("Connect your agents").closest("a")).toHaveAttribute("href", "/integrations");
     expect(screen.getAllByText("To do:")).toHaveLength(4);
   });
 

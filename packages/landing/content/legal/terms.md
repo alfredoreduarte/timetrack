@@ -1,10 +1,10 @@
 ---
 title: "Terms of Service"
 description: "The terms for using Trackr: accounts, plans and payment, your data, acceptable use and liability."
-updated: "November 27, 2026"
+updated: "December 3, 2026"
 ---
 
-These terms cover your use of Trackr: the web app, its API, the Claude Code plugin, the MCP server and the macOS app (together, "the service"). By creating an account or using the service you agree to them. If you use Trackr for a company, you agree on its behalf.
+These terms cover your use of Trackr: the web app, its API, the Claude Code plugin, the Codex hooks, the MCP server and the macOS app (together, "the service"). By creating an account or using the service you agree to them. If you use Trackr for a company, you agree on its behalf.
 
 ## 1. Your account
 

@@ -1,13 +1,19 @@
 # TimeTrack Monorepo
 
-## Track Claude Code sessions automatically
+## Track Claude Code and Codex sessions automatically
 
 ```
 claude plugin install timetrack --marketplace alfredoreduarte/timetrack
 ```
 
-Every Claude Code session gets its own pausable timer, idle sessions stop billing
-by themselves, and the TimeTrack MCP tools let the agent fix entries and build
+For the OpenAI Codex CLI:
+
+```
+curl -fsSL https://raw.githubusercontent.com/alfredoreduarte/timetrack/main/plugins/timetrack/codex/install.sh | sh
+```
+
+Every session gets its own pausable timer, idle sessions stop billing by
+themselves, and the TimeTrack MCP tools let the agent fix entries and build
 client timesheets. See [`plugins/timetrack`](plugins/timetrack/README.md).
 
 

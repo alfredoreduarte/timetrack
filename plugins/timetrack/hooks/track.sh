@@ -1,13 +1,16 @@
 #!/bin/sh
-# TimeTrack hook for Claude Code.
+# TimeTrack hook for Claude Code and the OpenAI Codex CLI, which send hooks
+# the same JSON. Usage: track.sh [claude_code|codex] (claude_code if none).
 #
 # Sends ONLY: the hook event name, the session id, the working directory,
-# the SessionStart source, and the repo's git remote (credentials stripped)
-# and branch. Never sends prompts, tool input/output, assistant messages or
-# transcripts.
+# the SessionStart source, the agent's name, and the repo's git remote
+# (credentials stripped) and branch. Never sends prompts, tool input/output,
+# assistant messages or transcripts.
 #
 # Never blocks or breaks the session: no key -> no-op; every request has a
 # short timeout; heartbeats are fire-and-forget; always exits 0.
+AGENT="${1:-claude_code}"
+case "$AGENT" in claude_code|codex) ;; *) exit 0 ;; esac
 # Plugin options (set at install) win; plain env vars work for manual setups.
 API="${CLAUDE_PLUGIN_OPTION_API_URL:-${TIMETRACK_API_URL:-https://api.track.alfredo.re}}"
 API="${API%/}"
@@ -71,7 +74,13 @@ $PARSED
 EOF
 if [ -z "$EVENT" ] || [ -z "$SESSION" ] || [ -z "$FIELDS" ]; then exit 0; fi
 
+# Where heartbeat stamps and repo caches live: the plugin's data folder in
+# Claude Code; for Codex (installed by codex/install.sh, outside a plugin),
+# a folder next to this script.
 DATA="${CLAUDE_PLUGIN_DATA:-}"
+if [ -z "$DATA" ] && [ "$AGENT" = codex ]; then
+  DATA="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" && DATA="$DATA/data" || DATA=""
+fi
 SID=$(printf '%s' "$SESSION" | tr -cd 'A-Za-z0-9_-' | cut -c1-80)
 
 # Tool calls can fire several hooks a second; the server records at most one
@@ -116,7 +125,7 @@ fi
 
 # JSON-escape the two values that don't come from the parser.
 esc() { printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g'; }
-BODY="${FIELDS%\}},\"gitRemote\":\"$(esc "$REMOTE")\",\"gitBranch\":\"$(esc "$BRANCH")\"}"
+BODY="${FIELDS%\}},\"agent\":\"$AGENT\",\"gitRemote\":\"$(esc "$REMOTE")\",\"gitBranch\":\"$(esc "$BRANCH")\"}"
 
 # The key goes to curl on stdin (a config line), never on its command line,
 # where other processes and exec logs could see it.
@@ -124,7 +133,7 @@ post() {
   printf 'header = "Authorization: Bearer %s"\n' "$KEY" | curl -fsS -K - -m "$1" -X POST \
     "$API/agent-events?format=claude-code" \
     -H "Content-Type: application/json" \
-    -H "X-Client: claude_code" \
+    -H "X-Client: $AGENT" \
     --data-binary "$BODY" 2>/dev/null
 }
 
@@ -136,7 +145,8 @@ if [ "$EVENT" = "SessionStart" ]; then
   # The importer writes history-imported only after a complete import, so a
   # failed run is retried next session; the lock keeps parallel sessions
   # from importing twice (a lock older than an hour is from a dead run).
-  if [ -n "$DATA" ] && [ "${CLAUDE_PLUGIN_OPTION_IMPORT_HISTORY:-true}" = "true" ] \
+  # It reads Claude Code's transcripts, so only Claude Code sessions run it.
+  if [ "$AGENT" = claude_code ] && [ -n "$DATA" ] && [ "${CLAUDE_PLUGIN_OPTION_IMPORT_HISTORY:-true}" = "true" ] \
     && [ ! -f "$DATA/history-imported" ] && command -v node >/dev/null 2>&1; then
     mkdir -p "$DATA"
     find "$DATA" -maxdepth 1 -name import.lock -type d -mmin +60 -exec rmdir {} \; 2>/dev/null
@@ -147,8 +157,9 @@ if [ "$EVENT" = "SessionStart" ]; then
         </dev/null >"$DATA/import.log" 2>&1 &
     fi
   fi
-  # The response is Claude Code hook JSON whose additionalContext tells the
-  # agent which timer and project this session is tracked under. Anything
+  # The response is hook JSON (Claude Code's shape, which Codex reads too)
+  # whose additionalContext tells the agent which timer and project this
+  # session is tracked under. Anything
   # else (an error page while the API restarts, an error body) would land in
   # Claude's context, so only well-formed hook output is printed.
   OUT=$(post 3)

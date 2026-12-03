@@ -1,8 +1,8 @@
-# TimeTrack for Claude Code
+# TimeTrack for Claude Code and Codex
 
-Bill every Claude Code session without thinking about it. Each session gets
-its own timer, parallel sessions run side by side, and a session that goes
-quiet stops billing on its own.
+Bill every Claude Code or Codex session without thinking about it. Each
+session gets its own timer, parallel sessions run side by side, and a session
+that goes quiet stops billing on its own. (Using Codex? See [Codex](#codex).)
 
 ## Install
 
@@ -49,11 +49,43 @@ timesheets.
 | `/timetrack:import [days]` | Preview and import older sessions |
 | `/timetrack:invoice [project] [period]` | Issue a numbered invoice (Pro) and get its link |
 
+## Codex
+
+The OpenAI Codex CLI runs the same hook script. Install it with:
+
+```
+curl -fsSL https://raw.githubusercontent.com/alfredoreduarte/timetrack/main/plugins/timetrack/codex/install.sh | sh
+```
+
+The script puts the hook in `~/.codex/timetrack/`, adds its entries to
+`~/.codex/hooks.json` (your other hooks stay as they are; the first time the
+file is changed, the original is kept as `hooks.json.before-timetrack`) and
+adds the `timetrack` MCP server with `codex mcp add`. Running it again
+updates the hook and replaces only TimeTrack's entries. It needs `curl`, and
+`node` or `python3`.
+
+Then:
+
+1. Put your API key in your shell profile (`~/.zshrc`, `~/.bashrc`) — create
+   one in TimeTrack under **Integrations**: `export TIMETRACK_API_KEY=tt_...`
+   The hook and the MCP server both read it from there; the script never
+   writes it anywhere. (Self-hosting? Also set `TIMETRACK_API_URL`, and
+   when you run the script.)
+2. Open a new terminal, start `codex` and run `/hooks` to trust the TimeTrack
+   hooks. Codex skips new hooks until you trust them, without a warning.
+
+Sessions then behave as described above: a timer per session, paused at the
+last activity, stopped when the session ends, matched to a project by repo.
+Past sessions aren't imported for Codex yet. To remove it: delete
+`~/.codex/timetrack`, remove the entries that run `timetrack/track.sh` from
+`~/.codex/hooks.json`, and run `codex mcp remove timetrack`.
+
 ## Privacy
 
 The hook sends only the hook event name, the session id, the working
-directory, how the session started (startup, resume, …), and the repo's git
-remote (any credentials in it stripped) and branch. The importer sends session
+directory, how the session started (startup, resume, …), which agent it is
+(Claude Code or Codex), and the repo's git remote (any credentials in it
+stripped) and branch. The importer sends session
 ids, the working directory, the git remote (credentials stripped) and branch,
 activity timestamps and token counts per model. Your API key is
 never put on a command line. **Prompts,

@@ -41,7 +41,7 @@ export interface Head {
 }
 
 const HOME_DESCRIPTION =
-  "Every Claude Code session gets its own timer. Quiet sessions pause at their last activity, parallel agents are billed honestly, and the timesheet is ready for your client.";
+  "Every Claude Code or Codex session gets its own timer. Quiet sessions pause at their last activity, parallel agents are billed honestly, and the timesheet is ready for your client.";
 
 const NOT_FOUND = (): { route: Route; head: Head; status: number } => ({
   route: { kind: "notFound" },
