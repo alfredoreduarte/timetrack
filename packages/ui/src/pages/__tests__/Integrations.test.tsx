@@ -38,8 +38,10 @@ describe("Integrations", () => {
     );
     expect(snippet("Shell profile lines")).toMatch(/^export TIMETRACK_API_KEY=tt_your_key/);
     expect(screen.getByText("3. Trust the hooks and start a session")).toBeInTheDocument();
+    expect(snippet("Import command")).toContain("node ~/.codex/timetrack/import-transcripts.mjs --agent codex --dry-run");
     fireEvent.click(screen.getByRole("button", { name: "Claude Code" }));
     expect(window.location.search).toBe("");
+    expect(snippet("Import command")).toContain("plugins/timetrack/scripts/import-transcripts.mjs --dry-run");
   });
 
   it("opens on Codex from ?agent=codex and names the key after it", async () => {

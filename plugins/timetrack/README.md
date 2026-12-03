@@ -57,7 +57,7 @@ The OpenAI Codex CLI runs the same hook script. Install it with:
 curl -fsSL https://raw.githubusercontent.com/alfredoreduarte/timetrack/main/plugins/timetrack/codex/install.sh | sh
 ```
 
-The script puts the hook in `~/.codex/timetrack/`, adds its entries to
+The script puts the hook and the history importer in `~/.codex/timetrack/`, adds its entries to
 `~/.codex/hooks.json` (your other hooks stay as they are; the first time the
 file is changed, the original is kept as `hooks.json.before-timetrack`) and
 adds the `timetrack` MCP server with `codex mcp add`. Running it again
@@ -76,7 +76,12 @@ Then:
 
 Sessions then behave as described above: a timer per session, paused at the
 last activity, stopped when the session ends, matched to a project by repo.
-Past sessions aren't imported for Codex yet. To remove it: delete
+On the first session, your last 30 days of Codex sessions are imported in the
+background (needs `node`; set `TIMETRACK_IMPORT_HISTORY=false` to skip it).
+To import again, preview first:
+`node ~/.codex/timetrack/import-transcripts.mjs --agent codex --dry-run`
+(with `TIMETRACK_API_URL` set). Codex has no published prices for its
+models here, so Codex sessions carry no AI usage cost lines. To remove it: delete
 `~/.codex/timetrack`, remove the entries that run `timetrack/track.sh` from
 `~/.codex/hooks.json`, and run `codex mcp remove timetrack`.
 
