@@ -251,7 +251,8 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
         "invoice_empty"
       );
     }
-    if (p.totals.amount <= 0) {
+    // What the invoice bills: its time (AI usage stays on the timesheet).
+    if (p.totals.timeAmount <= 0) {
       throw createError("This time has no rate: set an hourly rate for the project (or a default one in Settings) first.", 400, "invoice_no_rate");
     }
     const lines = invoiceLines(p, sheet.currency);
