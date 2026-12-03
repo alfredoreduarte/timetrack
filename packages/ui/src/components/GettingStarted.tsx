@@ -40,8 +40,8 @@ const GettingStarted: React.FC = () => {
       ? [
           {
             done: counts.keys > 0,
-            label: "Connect Claude Code",
-            detail: "Every agent session gets its own timer, without pressing play.",
+            label: "Connect your agents",
+            detail: "Every Claude Code or Codex session gets its own timer, without pressing play.",
             to: "/integrations",
           },
           {

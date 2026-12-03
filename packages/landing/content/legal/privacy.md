@@ -14,7 +14,7 @@ Trackr is a time tracker for developers who work with AI agents. This policy exp
 
 **Invoices.** The details you put on them (your name or business, address, tax id and payment instructions, and your clients' billing details) and the invoices you issue, each a copy of its lines and totals as issued.
 
-**What the Claude Code plugin and agents send.** With each event of an agent session: the session id, the event name (session started, activity, session ended), how the session was opened (new, resumed, cleared or compacted), the working folder path, and the repo's git remote URL (with any credentials stripped) and branch. The importer adds message timestamps and token counts per model, so time and API-equivalent cost can be calculated. **We never receive your prompts, the agent's replies, tool input or output, or the contents of your files.**
+**What the Claude Code plugin, the Codex hooks and other agents send.** With each event of an agent session: the session id, the event name (session started, activity, session ended), which agent it is (Claude Code or Codex), how the session was opened (new, resumed, cleared, compacted or forked), the working folder path, and the repo's git remote URL (with any credentials stripped) and branch. The importer adds message timestamps and token counts per model, so time and API-equivalent cost can be calculated. **We never receive your prompts, the agent's replies, tool input or output, or the contents of your files.**
 
 **Billing.** If you subscribe, Stripe handles the payment. We store your Stripe customer and subscription ids and your plan status, never your card details.
 

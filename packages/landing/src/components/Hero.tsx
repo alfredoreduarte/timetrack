@@ -11,6 +11,8 @@ const subtitle = (data.subtitle as string) || "";
 const primaryLabel = (data.primaryLabel as string) || "Sign up";
 const secondaryLabel = (data.secondaryLabel as string) || "Learn more";
 const installCommand = (data.installCommand as string) || "";
+const codexLabel = (data.codexLabel as string) || "";
+const codexUrl = (data.codexUrl as string) || "";
 const macLabel = (data.macLabel as string) || "Download for macOS";
 
 export const appUrl = (import.meta.env.VITE_APP_URL || "").replace(/\/$/, "");
@@ -60,9 +62,16 @@ const Hero: React.FC = () => {
           <code>$ {installCommand}</code>
         </pre>
       )}
-      <a href="/TimeTrack.zip" download className="mt-6 text-sm text-gray-300 underline underline-offset-4 hover:text-white w-fit">
-        {macLabel}
-      </a>
+      <div className="mt-6 flex flex-wrap gap-x-6 gap-y-3 text-sm">
+        {codexLabel && codexUrl && (
+          <a href={codexUrl} className="text-gray-300 underline underline-offset-4 hover:text-white w-fit">
+            {codexLabel}
+          </a>
+        )}
+        <a href="/TimeTrack.zip" download className="text-gray-300 underline underline-offset-4 hover:text-white w-fit">
+          {macLabel}
+        </a>
+      </div>
     </header>
   );
 };

@@ -10,7 +10,7 @@ features:
     description: "Three agents for one hour: bill one hour (the default) or three agent-hours, per client. The sheet says which, in plain words."
     icon: "ScaleIcon"
   - title: "Agents fix their own time"
-    description: "Over MCP, Claude can assign a project, add a note for the client, backfill or correct past entries — every change kept in an audit trail."
+    description: "Over MCP, your agent can assign a project, add a note for the client, backfill or correct past entries — every change kept in an audit trail."
     icon: "WrenchScrewdriverIcon"
   - title: "Ready for your client"
     description: "Invoices issued from the timesheet, read-only share links (with or without amounts), Markdown and CSV exports, flat agent rates, AI usage passed through at list price."

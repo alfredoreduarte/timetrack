@@ -4,7 +4,7 @@ plans:
     price: "$0"
     note: "forever"
     items:
-      - "Automatic Claude Code tracking and MCP tools"
+      - "Automatic Claude Code and Codex tracking, and MCP tools"
       - "2 agent timers at once"
       - "Per-client billing rules: overlap once or per agent, flat agent rates"
       - "Last 14 days in timesheets"
