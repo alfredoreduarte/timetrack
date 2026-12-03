@@ -675,8 +675,8 @@ export function buildMcpServer(ctx: ServiceContext): McpServer {
         endDate: iso.describe("YYYY-MM-DD (end of that local day) or a timestamp with a zone"),
         timezone: z.string().optional(),
         dueDays: z.number().int().min(0).max(365).optional().describe("Days until due; 0 = on receipt"),
-        number: z.string().optional().describe("Only to override the next INV-0000 number"),
-        memo: z.string().optional().describe("Shown on the invoice, e.g. payment terms or thanks"),
+        number: z.string().max(40).optional().describe("Only to override the next INV-0000 number"),
+        memo: z.string().max(2000).optional().describe("Shown on the invoice, e.g. payment terms or thanks"),
         allowOverlap: z.boolean().optional().describe("Bill again time an earlier invoice already covers; only when the user asks"),
       },
     },
@@ -723,7 +723,7 @@ export function buildMcpServer(ctx: ServiceContext): McpServer {
       inputSchema: {
         invoiceId: id("Invoice"),
         status: z.enum(INVOICE_STATUSES).optional(),
-        memo: z.string().nullable().optional(),
+        memo: z.string().max(2000).nullable().optional(),
       },
     },
     ({ invoiceId, status, memo }) =>

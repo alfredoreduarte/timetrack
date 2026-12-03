@@ -128,6 +128,69 @@ describe("POST /invoices", () => {
     expect((await issue(auth, { projectId: acme.id, ...WEEK })).status).toBe(201);
   });
 
+  it("continues where an earlier invoice for the start of the period stopped", async () => {
+    const { auth, acme } = await seed();
+    // "This week so far", issued Wednesday noon: Monday's 2 h ($200).
+    const first = (await issue(auth, { projectId: acme.id, startDate: WEEK.startDate, endDate: "2026-03-04T12:00:00Z" })).body.invoice;
+    expect(first.total).toBe(200);
+    // Then "last week": only Wednesday afternoon's 2 h is left to bill.
+    const rest = await issue(auth, { projectId: acme.id, ...WEEK });
+    expect(rest.status).toBe(201);
+    expect(rest.body.invoice).toMatchObject({ periodStart: "2026-03-04T12:00:00.000Z", periodEnd: "2026-03-08T00:00:00.000Z", total: 200 });
+    // Nothing left: refused, naming the cutoff with its time.
+    const again = await issue(auth, { projectId: acme.id, startDate: WEEK.startDate, endDate: "2026-03-04T12:00:00Z" });
+    expect(again.status).toBe(409);
+    expect(again.body.error).toMatch(/INV-0001 already bills Acme for 2026-03-01 to 2026-03-04 12:00/);
+  });
+
+  it("issues when an emoji falls on the cut of a long row", async () => {
+    const { user, auth } = await seed();
+    const p = await createProject(user.id, { name: "Emoji", hourlyRate: 100 });
+    const t = await api().post("/timers").set(auth).send({ description: `${"x".repeat(298)}🚀 shipped`, projectId: p.id });
+    await prisma.timeEntry.updateMany({
+      where: { timerId: t.body.timer.id },
+      data: { startTime: new Date(D(2, 9)), endTime: new Date(D(2, 10)), isRunning: false, duration: 3600 },
+    });
+    await prisma.timer.update({ where: { id: t.body.timer.id }, data: { status: "stopped" } });
+    const res = await issue(auth, { projectId: p.id, ...WEEK });
+    expect(res.status).toBe(201);
+    expect(res.body.invoice.lines[0].description).toBe(`${"x".repeat(298)}…`);
+  });
+
+  it("names a row once when its entry only has a task", async () => {
+    const { user, auth } = await seed();
+    const p = await createProject(user.id, { name: "Tasks", hourlyRate: 100 });
+    const task = await prisma.task.create({ data: { name: "Design", userId: user.id, projectId: p.id } });
+    await prisma.timeEntry.create({
+      data: {
+        userId: user.id,
+        projectId: p.id,
+        taskId: task.id,
+        startTime: new Date(D(2, 9)),
+        endTime: new Date(D(2, 10)),
+        duration: 3600,
+        isRunning: false,
+        hourlyRateSnapshot: 100,
+      },
+    });
+    const res = await issue(auth, { projectId: p.id, ...WEEK });
+    expect(res.status).toBe(201);
+    expect(res.body.invoice.lines[0].description).toBe("Design");
+  });
+
+  it("bills AI usage in USD alongside a non-USD total, as the disclosure says", async () => {
+    const { user, auth, acme, timerA } = await seed();
+    await prisma.user.update({ where: { id: user.id }, data: { currency: "EUR" } });
+    await api().put(`/projects/${acme.id}`).set(auth).send({ includeAiCosts: true, aiCostMarkupPercent: 10 });
+    await api()
+      .post(`/timers/${timerA}/usage`)
+      .set(auth)
+      .send({ usage: { "claude-opus-5-5": { inputTokens: 1_000_000, outputTokens: 500_000 } } }); // $14 + 10%
+    const inv = (await issue(auth, { projectId: acme.id, ...WEEK })).body.invoice;
+    expect(inv).toMatchObject({ currency: "EUR", total: 400, aiUsage: { sessions: 1, amount: 15.4, currency: "USD", included: false } });
+    expect(inv.disclosure.join(" ")).toMatch(/priced in USD and is not included in the EUR total/);
+  });
+
   it("explains a period with time but no rate", async () => {
     const { user, auth } = await seed();
     await prisma.user.update({ where: { id: user.id }, data: { defaultHourlyRate: null } });
@@ -221,7 +284,7 @@ describe("POST /invoices", () => {
       .set(auth)
       .send({ usage: { "claude-opus-5-5": { inputTokens: 1_000_000, outputTokens: 500_000 } } }); // $4 + $10
     const inv = (await issue(auth, { projectId: acme.id, ...WEEK })).body.invoice;
-    expect(inv.aiUsage).toEqual({ sessions: 1, amount: 15.4 });
+    expect(inv.aiUsage).toEqual({ sessions: 1, amount: 15.4, currency: "USD", included: true });
     expect(inv.total).toBeCloseTo(415.4);
     const rows = inv.lines.reduce((s: number, l: { amount: number }) => s + l.amount, 0);
     expect(rows + inv.aiUsage.amount).toBeCloseTo(inv.total);
@@ -246,8 +309,9 @@ describe("invoices, after issue", () => {
     expect((await api().patch(`/invoices/${g.id}`).set(auth).send({ status: "draft" })).status).toBe(400);
     expect((await api().patch(`/invoices/${g.id}`).set(auth).send({ total: 1 })).status).toBe(400);
 
-    const memo = await api().patch(`/invoices/${g.id}`).set(auth).send({ memo: "Thanks!\n\nIBAN <b>DE00</b>" });
-    expect(memo.body.invoice.notes).toBe("Thanks!\n\nIBAN DE00");
+    const memo = await api().patch(`/invoices/${g.id}`).set(auth).send({ memo: "Thanks!\n\nLate fee if > 30 days. Payment data: IBAN DE00" });
+    // Plain text, shown as text: nothing that looks like markup is removed.
+    expect(memo.body.invoice.notes).toBe("Thanks!\n\nLate fee if > 30 days. Payment data: IBAN DE00");
     expect(memo.body.invoice.total).toBe(g.total);
   });
 
@@ -257,6 +321,43 @@ describe("invoices, after issue", () => {
     expect((await api().delete(`/projects/${acme.id}`).set(auth)).status).toBeLessThan(300);
     const after = (await api().get(`/invoices/${inv.id}`).set(auth)).body.invoice;
     expect(after).toMatchObject({ projectId: null, projectName: "Acme", total: inv.total });
+  });
+
+  it("restores a void invoice only if no newer invoice bills its period", async () => {
+    const { auth, acme } = await seed();
+    const first = (await issue(auth, { projectId: acme.id, ...WEEK })).body.invoice;
+    await api().patch(`/invoices/${first.id}`).set(auth).send({ status: "void" });
+    const second = (await issue(auth, { projectId: acme.id, ...WEEK })).body.invoice;
+    const restore = await api().patch(`/invoices/${first.id}`).set(auth).send({ status: "issued" });
+    expect(restore.status).toBe(409);
+    expect(restore.body.code).toBe("invoice_overlap");
+    expect(restore.body.error).toMatch(/INV-0002 already bills Acme/);
+    expect((await api().patch(`/invoices/${first.id}`).set(auth).send({ status: "paid" })).status).toBe(409);
+    expect((await api().patch(`/invoices/${first.id}`).set(auth).send({ status: "issued", allowOverlap: true })).status).toBe(200);
+    // With the newer one void instead, restoring is fine.
+    await api().patch(`/invoices/${first.id}`).set(auth).send({ status: "void" });
+    await api().patch(`/invoices/${second.id}`).set(auth).send({ status: "void" });
+    expect((await api().patch(`/invoices/${first.id}`).set(auth).send({ status: "issued" })).status).toBe(200);
+  });
+
+  it("never gives a deleted invoice's number to the next one", async () => {
+    const { auth, acme, globex } = await seed();
+    await issue(auth, { projectId: acme.id, ...WEEK });
+    const second = (await issue(auth, { projectId: globex.id, ...WEEK })).body.invoice;
+    expect((await api().delete(`/invoices/${second.id}`).set(auth)).status).toBe(204);
+    expect((await api().get("/invoices/settings").set(auth)).body.nextNumber).toBe("INV-0003");
+    const third = (await issue(auth, { projectId: globex.id, ...WEEK })).body.invoice;
+    expect(third).toMatchObject({ number: "INV-0003", sequence: 3 });
+  });
+
+  it("lets an agent's key mark invoices but not delete them or change your payment details", async () => {
+    const { auth, key, acme } = await seed();
+    const inv = (await issue(auth, { projectId: acme.id, ...WEEK })).body.invoice;
+    expect((await api().patch(`/invoices/${inv.id}`).set(key.auth).send({ status: "paid" })).status).toBe(200);
+    expect((await api().delete(`/invoices/${inv.id}`).set(key.auth)).status).toBe(403);
+    const put = await api().put("/invoices/settings").set(key.auth).send({ invoiceDetails: "Pay to IBAN XX00 SOMEONE ELSE" });
+    expect(put.status).toBe(403);
+    expect((await api().get("/invoices/settings").set(auth)).body.invoiceDetails).toBeNull();
   });
 
   it("deletes", async () => {
@@ -281,18 +382,21 @@ describe("invoices, after issue", () => {
 });
 
 describe("invoice details", () => {
-  it("keeps line breaks in who invoices are from and to, and strips markup", async () => {
+  it("keeps line breaks and everything written in who invoices are from and to", async () => {
     const { auth, acme } = await seed();
     const put = await api()
       .put("/invoices/settings")
       .set(auth)
-      .send({ invoiceDetails: "\n Ada Dev LLC \r\n12 Main St<script>x</script>\n\n\n\nVAT DE123\n" });
+      .send({ invoiceDetails: "\n Ada   Dev LLC \r\n12 Main St\u0000\tSuite 4\n\n\n\nVAT DE123\n" });
     expect(put.status).toBe(200);
-    expect(put.body).toMatchObject({ invoiceDetails: "Ada Dev LLC\n12 Main St\n\nVAT DE123", nextNumber: "INV-0001" });
-    const proj = await api().put(`/projects/${acme.id}`).set(auth).send({ billTo: "Acme Corp\nbilling@acme.test" });
-    expect(proj.body.project.billTo).toBe("Acme Corp\nbilling@acme.test");
+    expect(put.body).toMatchObject({ invoiceDetails: "Ada Dev LLC\n12 Main St Suite 4\n\nVAT DE123", nextNumber: "INV-0001" });
+    const proj = await api().put(`/projects/${acme.id}`).set(auth).send({ billTo: "Acme Corp\nAccounts Payable <ap@acme.test>" });
+    expect(proj.body.project.billTo).toBe("Acme Corp\nAccounts Payable <ap@acme.test>");
     const inv = (await issue(auth, { projectId: acme.id, ...WEEK })).body.invoice;
-    expect(inv).toMatchObject({ fromDetails: "Ada Dev LLC\n12 Main St\n\nVAT DE123", billTo: "Acme Corp\nbilling@acme.test" });
+    expect(inv).toMatchObject({
+      fromDetails: "Ada Dev LLC\n12 Main St Suite 4\n\nVAT DE123",
+      billTo: "Acme Corp\nAccounts Payable <ap@acme.test>",
+    });
     // Cleared: back to name and email.
     const cleared = await api().put("/invoices/settings").set(auth).send({ invoiceDetails: "   " });
     expect(cleared.body.invoiceDetails).toBeNull();
@@ -305,6 +409,8 @@ describe("invoice details", () => {
     expect(cleanBlock(" \n \n", "f")).toBeNull();
     expect(cleanBlock("a\n\n\nb", "f")).toBe("a\n\nb");
     expect(() => cleanBlock("x".repeat(2001), "f")).toThrow(/at most 2000 characters/);
+    // Refused before any work when far too long.
+    expect(() => cleanBlock("x\n".repeat(100_000), "f")).toThrow(/at most 2000 characters/);
     expect(defaultInvoiceNumber(7)).toBe("INV-0007");
     expect(addDays("2026-12-25", 14)).toBe("2027-01-08");
   });

@@ -1,7 +1,7 @@
 import express from "express";
 import { z } from "zod";
 import { asyncHandler } from "../middleware/errorHandler";
-import { authenticate, AuthenticatedRequest } from "../middleware/auth";
+import { authenticate, AuthenticatedRequest, requireJwt } from "../middleware/auth";
 import { contextFromRequest } from "../services/context";
 import {
   createInvoice,
@@ -24,7 +24,7 @@ const createSchema = z
     timezone: z.string().max(100).optional(),
     dueDays: z.number().int().min(0).max(365).nullable().optional(),
     number: z.string().max(200).nullable().optional(),
-    memo: z.string().max(20_000).nullable().optional(),
+    memo: z.string().max(8_000).nullable().optional(),
     allowOverlap: z.boolean().optional(),
   })
   .strict();
@@ -32,13 +32,15 @@ const createSchema = z
 const updateSchema = z
   .object({
     status: z.enum(INVOICE_STATUSES).optional(),
-    memo: z.string().max(20_000).nullable().optional(),
+    memo: z.string().max(8_000).nullable().optional(),
+    /** Restore a void invoice even though a newer one bills part of its period. */
+    allowOverlap: z.boolean().optional(),
   })
   .strict();
 
 const settingsSchema = z
   .object({
-    invoiceDetails: z.string().max(20_000).nullable().optional(),
+    invoiceDetails: z.string().max(8_000).nullable().optional(),
   })
   .strict();
 
@@ -64,7 +66,7 @@ router.use(authenticate);
  *     summary: Who invoices are from, and the next invoice number
  *     tags: [Invoices]
  *   put:
- *     summary: Set who invoices are from (name, address, tax id, payment details)
+ *     summary: Set who invoices are from (name, address, tax id, payment details). Signed-in users only, not API keys
  *     tags: [Invoices]
  * /invoices/{id}:
  *   get:
@@ -74,7 +76,7 @@ router.use(authenticate);
  *     summary: Mark an invoice paid, issued again or void, or change its memo
  *     tags: [Invoices]
  *   delete:
- *     summary: Delete an invoice
+ *     summary: Delete an invoice (signed-in users only, not API keys; its number is never reused)
  *     tags: [Invoices]
  */
 router.get(
@@ -101,8 +103,10 @@ router.get(
   })
 );
 
+// How clients pay you: never changed by an agent's key.
 router.put(
   "/settings",
+  requireJwt,
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const input = settingsSchema.parse(req.body);
     res.json(await updateInvoiceSettings(contextFromRequest(req), input));
@@ -126,6 +130,7 @@ router.patch(
 
 router.delete(
   "/:id",
+  requireJwt,
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     await deleteInvoice(contextFromRequest(req), req.params.id);
     res.status(204).end();

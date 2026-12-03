@@ -43,19 +43,22 @@ export function cleanText(
 export const DESCRIPTION_MAX = 2000;
 
 /**
- * Multi-line text (an address block, payment instructions): each line is
- * cleaned like any other text, line breaks are kept, blank lines at either
- * end dropped. Null when nothing is left.
+ * Multi-line plain text (an address block, payment instructions, a memo),
+ * only ever shown as text, never as HTML: so nothing that reads as markup is
+ * removed ("Name <email>", "if > 30 days" stay as written). Control
+ * characters go, spaces and tabs in a row become one, each line is trimmed,
+ * blank lines at either end are dropped and at most one is kept in a row.
+ * Null when nothing is left. Oversized input is refused before any work.
  */
 export function cleanBlock(value: string | null | undefined, field: string, maxLength = 2000, maxLines = 20): string | null | undefined {
   if (value === undefined) return undefined;
   if (value === null) return null;
+  if (value.length > maxLength * 4) throw createError(`${field} must be at most ${maxLength} characters`, 400);
   const lines = wellFormed(value)
     .split(/\r\n|\r|\n/)
-    .map((line) => sanitizeString(line));
+    .map((line) => line.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/[ \u00a0]+/g, " ").trim());
   while (lines.length > 0 && lines[0] === "") lines.shift();
   while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-  // At most one blank line in a row.
   const kept = lines.filter((line, i) => line !== "" || lines[i - 1] !== "");
   if (kept.length === 0) return null;
   if (kept.length > maxLines) throw createError(`${field} must be at most ${maxLines} lines`, 400);

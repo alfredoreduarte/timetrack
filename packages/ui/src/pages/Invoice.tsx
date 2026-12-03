@@ -9,13 +9,21 @@ import type { Invoice as InvoiceData, InvoiceStatus } from "../types/agent";
 export const calendarDate = (key: string) =>
   new Date(`${key}T12:00:00Z`).toLocaleDateString(undefined, { timeZone: "UTC", year: "numeric", month: "short", day: "numeric" });
 
-/** The invoice's period as calendar dates in its own time zone, end inclusive. */
+/**
+ * The invoice's period in its own time zone: calendar dates, end inclusive,
+ * with the time where it starts or stops mid-day (an invoice for "this
+ * month so far" ends when it was issued; the next one starts there).
+ */
 export const periodLabel = (inv: { periodStart: string; periodEnd: string; timezone: string }) => {
-  const fmt = (d: Date) => d.toLocaleDateString(undefined, { timeZone: inv.timezone, year: "numeric", month: "short", day: "numeric" });
+  const tz = inv.timezone;
+  const date = (d: Date) => d.toLocaleDateString(undefined, { timeZone: tz, year: "numeric", month: "short", day: "numeric" });
+  const time = (d: Date) => d.toLocaleTimeString(undefined, { timeZone: tz, hour: "2-digit", minute: "2-digit" });
+  const isMidnight = (d: Date) =>
+    new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d) === "00:00";
   const start = new Date(inv.periodStart);
-  const end = new Date(new Date(inv.periodEnd).getTime() - 1);
-  const a = fmt(start);
-  const b = fmt(end);
+  const end = new Date(inv.periodEnd);
+  const a = isMidnight(start) ? date(start) : `${date(start)}, ${time(start)}`;
+  const b = isMidnight(end) ? date(new Date(end.getTime() - 1)) : `${date(end)}, ${time(end)}`;
   return a === b ? a : `${a} – ${b}`;
 };
 
@@ -235,13 +243,15 @@ const Invoice: React.FC = () => {
                 <td className="py-2 text-right tabular-nums whitespace-nowrap">{fmt(l.amount)}</td>
               </tr>
             ))}
-            {invoice.aiUsage && (
+            {invoice.aiUsage && invoice.aiUsage.included !== false && (
               <tr className="align-top">
                 <td className="py-2 pr-3" />
                 <td className="py-2 pr-3" colSpan={3}>
                   AI usage, at API-equivalent list prices ({invoice.aiUsage.sessions} session{invoice.aiUsage.sessions === 1 ? "" : "s"})
                 </td>
-                <td className="py-2 text-right tabular-nums whitespace-nowrap">{fmt(invoice.aiUsage.amount)}</td>
+                <td className="py-2 text-right tabular-nums whitespace-nowrap">
+                  {money(invoice.aiUsage.amount, invoice.aiUsage.currency ?? invoice.currency)}
+                </td>
               </tr>
             )}
           </tbody>
@@ -256,6 +266,15 @@ const Invoice: React.FC = () => {
           </tfoot>
         </table>
 
+        {invoice.aiUsage && invoice.aiUsage.included === false && (
+          <p className="mt-4 text-sm flex justify-between gap-4">
+            <span>
+              Plus AI usage at API-equivalent list prices ({invoice.aiUsage.sessions} session{invoice.aiUsage.sessions === 1 ? "" : "s"}),
+              billed in {invoice.aiUsage.currency} and not part of the total above
+            </span>
+            <span className="tabular-nums font-semibold whitespace-nowrap">{money(invoice.aiUsage.amount, invoice.aiUsage.currency)}</span>
+          </p>
+        )}
         {invoice.notes && <p className="mt-10 text-sm whitespace-pre-line">{invoice.notes}</p>}
         {invoice.disclosure.length > 0 && (
           <footer className="mt-10 border-t border-gray-200 pt-4 text-xs text-gray-500 space-y-1">

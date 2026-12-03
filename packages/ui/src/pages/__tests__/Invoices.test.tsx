@@ -34,7 +34,7 @@ const invoice = {
     { date: "2026-03-02", description: "Agent A: pagination; Code review", kind: "mixed", billedSeconds: 7200, rate: 100, amount: 200 },
     { date: "2026-03-04", description: "Docs", kind: "agent", billedSeconds: 1800, rate: 150, amount: 75 },
   ],
-  aiUsage: { sessions: 1, amount: 15.4 },
+  aiUsage: { sessions: 1, amount: 15.4, currency: "USD", included: true },
   disclosure: ["When several agents worked on this project at the same time, the overlapping time is billed once."],
 };
 
@@ -85,6 +85,30 @@ describe("Invoice", () => {
     });
     window.dispatchEvent(new Event("afterprint"));
     expect(document.title).toBe("1:02:03 - TimeTrack");
+  });
+
+  it("shows AI usage billed in USD apart from a non-USD total, and mid-day period ends", async () => {
+    server.use(
+      http.get(apiPath("/invoices/inv1"), () =>
+        HttpResponse.json({
+          invoice: {
+            ...invoice,
+            currency: "EUR",
+            total: 275,
+            aiUsage: { sessions: 2, amount: 15.4, currency: "USD", included: false },
+            periodStart: "2026-03-04T15:00:00.000Z",
+            periodEnd: "2026-04-01T03:00:00.000Z",
+          },
+        })
+      )
+    );
+    renderInvoice();
+    expect(await screen.findByText(/billed in USD and not part of the total above/)).toBeInTheDocument();
+    expect(screen.getByText("$15.40")).toBeInTheDocument();
+    // Header, two lines, total: no AI row inside the EUR table.
+    expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(4);
+    // Starts at 12:00 São Paulo time, ends at the end of March.
+    expect(screen.getByText(/Mar 4, 2026, 12:00 PM – Mar 31, 2026|Mar 4, 2026, 12:00 – Mar 31, 2026/)).toBeInTheDocument();
   });
 
   it("marks it paid and prints", async () => {

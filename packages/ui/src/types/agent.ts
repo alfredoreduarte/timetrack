@@ -153,7 +153,8 @@ export interface Invoice extends InvoiceSummary {
   /** The memo printed on the invoice. */
   notes: string | null;
   lines: InvoiceLine[];
-  aiUsage: { sessions: number; amount: number } | null;
+  /** In the invoice's currency and part of the total, or (non-USD invoices) its USD amount billed alongside. */
+  aiUsage: { sessions: number; amount: number; currency: string; included: boolean } | null;
   disclosure: string[];
 }
 
