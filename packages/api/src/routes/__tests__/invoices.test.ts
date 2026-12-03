@@ -1,7 +1,7 @@
 import jwt from "jsonwebtoken";
 import { prisma } from "../../utils/database";
 import { api, resetDb, createUser, createApiKey, createProject, disconnect } from "../../test/helpers";
-import { addDays, defaultInvoiceNumber } from "../../services/invoices";
+import { addDays, defaultInvoiceNumber, invoiceLines } from "../../services/invoices";
 import { cleanBlock } from "../../services/text";
 
 beforeEach(resetDb);
@@ -49,6 +49,34 @@ async function seed() {
 const issue = (auth: Record<string, string>, body: Record<string, unknown>) => api().post("/invoices").set(auth).send(body);
 const auth = (user: { id: string; email: string }) => ({
   Authorization: `Bearer ${jwt.sign({ userId: user.id, email: user.email }, process.env.JWT_SECRET as string, { expiresIn: "1h" })}`,
+});
+
+describe("invoiceLines", () => {
+  const sheetOf = (lines: Array<Record<string, unknown>>) =>
+    ({ lines, totals: {} } as unknown as Parameters<typeof invoiceLines>[0]);
+  const line = (description: string, extra: Record<string, unknown> = {}) => ({
+    date: "2026-03-02", description, kind: "agent", agent: null, task: null, timerId: null, entryIds: [],
+    trackedSeconds: 1, billedSeconds: 1, rate: 100, amount: 0.03, notes: [], ...extra,
+  });
+
+  it("names a row after its distinct descriptions, cut at the row's length", () => {
+    const [row] = invoiceLines(sheetOf([line("Fix login"), line("Fix login"), line("Docs", { task: "Release" })]), "USD");
+    expect(row.description).toBe("Fix login; Docs · Release");
+    expect(row.billedSeconds).toBe(3);
+    const [long] = invoiceLines(sheetOf(Array.from({ length: 100 }, (_, i) => line(`Task number ${i}`))), "USD");
+    expect(long.description.length).toBeLessThanOrEqual(300);
+    expect(long.description.endsWith("…")).toBe(true);
+    expect(long.description.startsWith("Task number 0; Task number 1; ")).toBe(true);
+  });
+
+  it("stays fast with tens of thousands of distinct descriptions in one row", () => {
+    const lines = Array.from({ length: 50_000 }, (_, i) => line(`${"x".repeat(1_900)} ${i}`));
+    const t0 = Date.now();
+    const [row] = invoiceLines(sheetOf(lines), "USD");
+    expect(Date.now() - t0).toBeLessThan(500);
+    expect(row.billedSeconds).toBe(50_000);
+    expect(row.amount).toBe(1500);
+  });
 });
 
 describe("POST /invoices", () => {
@@ -350,6 +378,15 @@ describe("POST /invoices", () => {
     // On one line with the rated stretch, at a blended rate above 0.
     const line = sheet.body.timesheet.projects[0].lines.find((l: { timerId: string; date: string }) => l.timerId === timerA && l.date === "2026-03-02");
     expect(line.rate).toBeGreaterThan(0);
+  });
+
+  it("says time rated $0 on purpose totals $0, rather than that it has no rate", async () => {
+    const { auth, globex } = await seed();
+    await prisma.project.update({ where: { id: globex.id }, data: { agentHourlyRate: 0 } });
+    const res = await issue(auth, { projectId: globex.id, ...WEEK });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe("invoice_zero");
+    expect(res.body.error).toBe("All of this time is rated $0.00/h, so the invoice would total $0.00.");
   });
 
   it("counts a flat agent rate of 0, set on purpose, as a rate", async () => {

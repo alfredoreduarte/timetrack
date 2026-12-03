@@ -70,11 +70,14 @@ export function addDays(dateKey: string, days: number): string {
  */
 export function invoiceLines(p: ProjectTimesheet, currency: string): InvoiceLine[] {
   const unit = 10 ** currencyDigits(currency);
-  const groups = new Map<string, { date: string; rate: number; descriptions: string[]; kinds: Set<string>; seconds: number; minor: number }>();
+  const groups = new Map<
+    string,
+    { date: string; rate: number; descriptions: string[]; seen: Set<string>; length: number; kinds: Set<string>; seconds: number; minor: number }
+  >();
   for (const l of p.lines) {
     const key = `${l.date}|${l.rate}`;
     let g = groups.get(key);
-    if (!g) groups.set(key, (g = { date: l.date, rate: l.rate, descriptions: [], kinds: new Set(), seconds: 0, minor: 0 }));
+    if (!g) groups.set(key, (g = { date: l.date, rate: l.rate, descriptions: [], seen: new Set(), length: 0, kinds: new Set(), seconds: 0, minor: 0 }));
     g.seconds += l.billedSeconds;
     g.minor += Math.round(l.amount * unit);
     // Time billed in another row (overlap) doesn't name this row's work.
@@ -82,7 +85,14 @@ export function invoiceLines(p: ProjectTimesheet, currency: string): InvoiceLine
     g.kinds.add(l.kind);
     // A line without a description is named after its task already.
     const description = l.task && l.task !== l.description ? `${l.description} · ${l.task}` : l.description;
-    if (!g.descriptions.includes(description)) g.descriptions.push(description);
+    // Only as many as the row can print: once the joined text is past the
+    // cut, more descriptions change nothing (and a day of thousands of
+    // distinct ones would otherwise cost quadratic time).
+    if (g.length <= MAX_LINE_DESCRIPTION && !g.seen.has(description)) {
+      g.seen.add(description);
+      g.length += (g.descriptions.length > 0 ? 2 : 0) + description.length;
+      g.descriptions.push(description);
+    }
   }
   const lines: InvoiceLine[] = [];
   for (const g of groups.values()) {
@@ -254,6 +264,12 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
       );
     }
     // What the invoice bills: its time (AI usage stays on the timesheet).
+    if (p.totals.timeAmount <= 0 && p.totals.unratedSeconds === 0) {
+      // Every hour has a rate, and it's 0 (pro bono work, a flat agent rate
+      // of 0): nothing to bill, and nothing is missing.
+      const zero = formatMoney(0, sheet.currency);
+      throw createError(`All of this time is rated ${zero}/h, so the invoice would total ${zero}.`, 400, "invoice_zero");
+    }
     if (p.totals.timeAmount <= 0) {
       throw createError(
         "This time was tracked without an hourly rate, and a rate is taken when time is tracked, so setting one now only covers new time. To bill it, set a flat agent rate on the project for AI-assisted time, or move the entries to a project or task with a rate.",
