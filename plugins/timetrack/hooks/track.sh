@@ -26,8 +26,13 @@ fi
 API="${CLAUDE_PLUGIN_OPTION_API_URL:-${TIMETRACK_API_URL:-${SAVED_API:-https://api.track.alfredo.re}}}"
 API="${API%/}"
 # The key goes with every request: a URL typed without a scheme is https,
-# never curl's plain-http default.
-case "$API" in http://*|https://*) ;; *) API="https://$API" ;; esac
+# never curl's plain-http default. (Schemes are case-insensitive: HTTPS://
+# is https://.)
+case "$API" in
+  [Hh][Tt][Tt][Pp]://* | [Hh][Tt][Tt][Pp][Ss]://*)
+    API="$(printf '%s' "${API%%://*}" | tr 'A-Z' 'a-z')://${API#*://}" ;;
+  *) API="https://$API" ;;
+esac
 KEY="${CLAUDE_PLUGIN_OPTION_API_KEY:-${TIMETRACK_API_KEY:-}}"
 [ -n "$KEY" ] || exit 0
 # TimeTrack keys are tt_ plus hex; anything else is a typo (and would break
@@ -190,6 +195,9 @@ if [ "$EVENT" = "SessionStart" ]; then
     mkdir -p "$DATA"
     find "$DATA" -maxdepth 1 -name import.lock -type d -mmin +60 -exec rmdir {} \; 2>/dev/null
     if mkdir "$DATA/import.lock" 2>/dev/null; then
+      # Codex's importer reads this hook's own Codex folder (CODEX_HOME may be
+      # relative, and this runs from /).
+      [ "$AGENT" = codex ] && CODEX_HOME="$(dirname "$HERE")" && export CODEX_HOME
       TIMETRACK_API_URL="$API" TIMETRACK_API_KEY="$KEY" nohup sh -c \
         'node "$1" --agent "$3" --days 30 --mark "$2/history-imported"; rmdir "$2/import.lock"' sh "$SCRIPT" "$DATA" "$AGENT" \
         </dev/null >"$DATA/import.log" 2>&1 &
