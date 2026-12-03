@@ -475,12 +475,18 @@ fi
 # Off only when it says so (false, 0, no or off, any case).
 IMPORT_OFF=""
 case "${TIMETRACK_IMPORT_HISTORY:-true}" in [Ff][Aa][Ll][Ss][Ee] | 0 | [Nn][Oo] | [Oo][Ff][Ff]) IMPORT_OFF=1 ;; esac
+# A lock older than an hour is from a run that died (the hook's rule).
+find "$DEST/data" -maxdepth 1 -name import.lock -type d -mmin +60 -exec rmdir {} \; 2>/dev/null || true
 if [ -n "$IMPORT_OFF" ]; then
   if [ -f "$DEST/data/history-imported" ] || [ -f "$DEST/data/installed-import" ]; then
     # Already imported (or already off): nothing to say. The hook's marker
     # is left as it is, or added, so it doesn't import again.
     [ -f "$DEST/data/history-imported" ] || : >"$DEST/data/history-imported"
     IMPORT_NOTE=""
+  elif [ -d "$DEST/data/import.lock" ]; then
+    # A session's import is under way: it finishes, and none runs after it.
+    : >"$DEST/data/history-imported"
+    IMPORT_NOTE="An import a Codex session started is finishing in the background; none runs after it."
   else
     # Saved where the hook and later runs look, so neither imports.
     : >"$DEST/data/history-imported"
@@ -509,8 +515,6 @@ elif [ -n "${TIMETRACK_API_KEY:-}" ]; then
   # hooks still imports, picking up sessions run before that (they weren't
   # tracked live: Codex skips untrusted hooks). Imports are keyed by
   # session, so that never counts a session twice.
-  # A lock older than an hour is from a run that died (the hook's rule).
-  find "$DEST/data" -maxdepth 1 -name import.lock -type d -mmin +60 -exec rmdir {} \; 2>/dev/null || true
   if [ -f "$DEST/data/installed-import" ]; then
     :
   elif mkdir "$DEST/data/import.lock" 2>/dev/null; then
