@@ -2,7 +2,7 @@
 @tailwind components;
 @tailwind utilities;
 
-/* The tilted body below would otherwise scroll sideways on phones. */
+/* Never scroll sideways on phones. */
 html {
   overflow-x: hidden;
   overflow-x: clip;
@@ -16,8 +16,8 @@ body {
     linear-gradient(90deg, rgba(81, 0, 235, 0.15) 1px, transparent 1px);
   background-size: 48px 48px;
   background-position: -1px -1px;
-  /* Slight rotation to mimic perspective */
-  transform: perspective(800px) rotateX(1deg);
+  /* No transform here: the grid is drawn on the page canvas, so a tilt only
+     moved the content, pushing the hero hundreds of pixels down on phones. */
 }
 
 /* Hide scrollbars visually for cleaner look (Webkit only) */
