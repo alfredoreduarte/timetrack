@@ -112,7 +112,7 @@ const Billing: React.FC = () => {
           <h2 className="font-semibold text-gray-900">Free</h2>
           <p className="text-3xl font-bold text-gray-900">$0</p>
           <ul className="text-sm text-gray-700 space-y-1.5">
-            <li>Automatic Claude Code tracking and MCP tools</li>
+            <li>Automatic Claude Code and Codex tracking, and MCP tools</li>
             <li>{status.limits.maxRunningAgentTimers ?? 2} AI agent timers at once</li>
             <li>Last 14 days in timesheets</li>
             <li>Unlimited manual timers</li>

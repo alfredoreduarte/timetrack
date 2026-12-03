@@ -176,7 +176,8 @@ if [ "$EVENT" = "SessionStart" ]; then
     # manager (asdf, mise, volta) needs a global Node version here.
     mkdir -p "$DATA"
     if [ "$AGENT" = codex ]; then
-      HOW="from a project folder: TIMETRACK_API_URL='$API' CODEX_HOME='$(dirname "$HERE")' node '$SCRIPT' --agent codex"
+      q() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+      HOW="from a project folder: TIMETRACK_API_URL=$(q "$API") CODEX_HOME=$(q "$(dirname "$HERE")") node $(q "$SCRIPT") --agent codex"
     else
       HOW="from a project: /timetrack:import in Claude Code"
     fi

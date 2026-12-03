@@ -102,7 +102,7 @@ const TimersBoard: React.FC = () => {
         <p className="px-6 py-5 text-sm text-gray-600">
           Nothing running. Start a timer above, or{" "}
           <Link to="/integrations" className="text-primary-600 underline">
-            connect Claude Code
+            connect your agents
           </Link>{" "}
           so every agent session is tracked without you pressing play.
         </p>
