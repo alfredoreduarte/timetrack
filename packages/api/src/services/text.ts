@@ -41,3 +41,25 @@ export function cleanText(
 
 /** Max length of entry/timer descriptions. */
 export const DESCRIPTION_MAX = 2000;
+
+/**
+ * Multi-line text (an address block, payment instructions): each line is
+ * cleaned like any other text, line breaks are kept, blank lines at either
+ * end dropped. Null when nothing is left.
+ */
+export function cleanBlock(value: string | null | undefined, field: string, maxLength = 2000, maxLines = 20): string | null | undefined {
+  if (value === undefined) return undefined;
+  if (value === null) return null;
+  const lines = wellFormed(value)
+    .split(/\r\n|\r|\n/)
+    .map((line) => sanitizeString(line));
+  while (lines.length > 0 && lines[0] === "") lines.shift();
+  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  // At most one blank line in a row.
+  const kept = lines.filter((line, i) => line !== "" || lines[i - 1] !== "");
+  if (kept.length === 0) return null;
+  if (kept.length > maxLines) throw createError(`${field} must be at most ${maxLines} lines`, 400);
+  const text = kept.join("\n");
+  if (text.length > maxLength) throw createError(`${field} must be at most ${maxLength} characters`, 400);
+  return text;
+}

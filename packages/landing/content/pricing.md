@@ -17,6 +17,7 @@ plans:
       - "Up to 25 agent timers at once"
       - "Full history, and imports of all of it"
       - "Client share links, with or without amounts"
+      - "Invoices from your timesheet, numbered, print or PDF"
       - "AI usage cost lines, with an optional markup"
       - "Everything in Free"
 footnote: "Every account starts with 14 days of Pro, no card needed. Payments by Stripe; cancel any time from Billing. See the [refund policy](/refunds)."

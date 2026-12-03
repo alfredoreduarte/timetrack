@@ -44,6 +44,9 @@ describe("remote MCP endpoint", () => {
       [
         "add_note",
         "bulk_update_entries",
+        "create_invoice",
+        "list_invoices",
+        "update_invoice",
         "create_share_link",
         "list_share_links",
         "report_usage",
@@ -194,5 +197,40 @@ describe("MCP tool arguments with characters no id has", () => {
     } finally {
       jest.restoreAllMocks();
     }
+  });
+});
+
+describe("invoice tools", () => {
+  it("issue an invoice from local dates, refuse to bill a period twice, and mark it paid", async () => {
+    const { user } = await createUser({ defaultHourlyRate: 120 });
+    const key = await createApiKey(user.id, { name: "Claude Code" });
+    const acme = await createProject(user.id, { name: "Acme" });
+    const t = await call(key.auth, "start_timer", { description: "Checkout flow", projectId: acme.id, sessionKey: "inv-1" });
+    // 2 h on 2026-03-02 in São Paulo (UTC-3).
+    await prisma.timeEntry.updateMany({
+      where: { timerId: t.data.timer.id },
+      data: { startTime: new Date("2026-03-02T12:00:00Z"), endTime: new Date("2026-03-02T14:00:00Z"), isRunning: false, duration: 7200 },
+    });
+    await prisma.timer.update({ where: { id: t.data.timer.id }, data: { status: "stopped" } });
+
+    const range = { projectId: acme.id, startDate: "2026-03-01", endDate: "2026-03-31", timezone: "America/Sao_Paulo" };
+    const issued = await call(key.auth, "create_invoice", { ...range, dueDays: 30, memo: "Thanks!" });
+    expect(issued.isError).toBe(false);
+    expect(issued.data.invoice).toMatchObject({ number: "INV-0001", projectName: "Acme", total: 240, currency: "USD", lines: 1 });
+    expect(issued.data.url).toMatch(new RegExp(`/invoices/${issued.data.invoice.id}$`));
+    const stored = await prisma.invoice.findUniqueOrThrow({ where: { id: issued.data.invoice.id } });
+    // The period is local: São Paulo's March 1 starts at 03:00 UTC.
+    expect(stored.periodStart.toISOString()).toBe("2026-03-01T03:00:00.000Z");
+    expect(stored.notes).toBe("Thanks!");
+
+    const again = await call(key.auth, "create_invoice", range);
+    expect(again.isError).toBe(true);
+    expect(again.text).toMatch(/INV-0001 already bills Acme/);
+
+    const paid = await call(key.auth, "update_invoice", { invoiceId: issued.data.invoice.id, status: "paid" });
+    expect(paid.data.invoice.status).toBe("paid");
+    const list = await call(key.auth, "list_invoices", {});
+    expect(list.data.invoices).toEqual([expect.objectContaining({ number: "INV-0001", status: "paid", total: 240 })]);
+    expect((await call(key.auth, "update_invoice", { invoiceId: "nope", status: "paid" })).text).toMatch(/Invoice not found/);
   });
 });

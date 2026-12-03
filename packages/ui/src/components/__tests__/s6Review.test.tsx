@@ -70,7 +70,7 @@ const planStatus = (over: Partial<BillingStatus>): BillingStatus => ({
   plan: "free",
   reason: "free",
   trialEndsAt: null,
-  limits: { maxRunningAgentTimers: 2, historyDays: 14, shareLinks: false, aiCostLines: false },
+  limits: { maxRunningAgentTimers: 2, historyDays: 14, shareLinks: false, aiCostLines: false, invoices: false },
   usage: { runningAgentTimers: 0 },
   subscription: null,
   canManage: false,

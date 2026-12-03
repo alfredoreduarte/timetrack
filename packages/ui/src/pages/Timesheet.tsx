@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
-import { ClipboardDocumentIcon, ArrowDownTrayIcon, LinkIcon } from "@heroicons/react/24/outline";
+import { ClipboardDocumentIcon, ArrowDownTrayIcon, LinkIcon, BanknotesIcon } from "@heroicons/react/24/outline";
 import api from "../services/api";
 import { AppDispatch, RootState } from "../store";
 import { fetchProjects } from "../store/slices/projectsSlice";
 import TimesheetView from "../components/TimesheetView";
+import CreateInvoiceDialog from "../components/CreateInvoiceDialog";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { browserTimezone } from "../utils/agentFormat";
 import { markTimesheetSent } from "../utils/onboarding";
@@ -157,6 +158,7 @@ const Timesheet: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [sharing, setSharing] = useState(false);
+  const [invoicing, setInvoicing] = useState(false);
   const [links, setLinks] = useState<ShareLink[]>([]);
   const { copied, copyToClipboard } = useCopyToClipboard();
 
@@ -243,6 +245,9 @@ const Timesheet: React.FC = () => {
           <button className="btn-secondary inline-flex items-center gap-1.5 disabled:opacity-50" disabled={!sheet} onClick={downloadCsv}>
             <ArrowDownTrayIcon className="h-4 w-4" /> CSV
           </button>
+          <button className="btn-secondary inline-flex items-center gap-1.5" onClick={() => setInvoicing(true)}>
+            <BanknotesIcon className="h-4 w-4" /> Create invoice
+          </button>
           <button className="btn-primary inline-flex items-center gap-1.5" onClick={() => setSharing(true)}>
             <LinkIcon className="h-4 w-4" /> Share with client
           </button>
@@ -305,6 +310,15 @@ const Timesheet: React.FC = () => {
         </section>
       )}
 
+      {invoicing && (
+        <CreateInvoiceDialog
+          projects={projects}
+          projectId={projectId || undefined}
+          range={range}
+          periodName={PRESETS.find(([key]) => key === preset)?.[1] ?? "This period"}
+          onClose={() => setInvoicing(false)}
+        />
+      )}
       {sharing && <ShareDialog projectId={projectId || undefined} range={range} onClose={() => setSharing(false)} onCreated={loadLinks} />}
     </div>
   );

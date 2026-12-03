@@ -42,6 +42,8 @@ model User {
   agentIdleTimeoutSeconds Int @default(900) @map("agent_idle_timeout_seconds")
   passwordResetToken    String?
   passwordResetExpiresAt DateTime?
+  // Who the invoices are from: name or business, address, tax id, how to pay.
+  invoiceDetails        String?   @map("invoice_details")
 
   // Relations
   projects     Project[]
@@ -53,6 +55,7 @@ model User {
   timers       Timer[]
   timerNotes   TimerNote[]
   shareLinks   ShareLink[]
+  invoices     Invoice[]
 
   @@map("users")
   @@index([email])
@@ -79,6 +82,8 @@ model Project {
   // Pass agents' API-equivalent token cost through to the client.
   includeAiCosts      Boolean @default(false) @map("include_ai_costs")
   aiCostMarkupPercent Float   @default(0) @map("ai_cost_markup_percent")
+  // Who this client's invoices are addressed to (name, address, email).
+  billTo              String? @map("bill_to")
 
   // Relations
   userId      String
@@ -88,6 +93,7 @@ model Project {
   favorites   Favorite[]
   timers      Timer[]
   shareLinks  ShareLink[]
+  invoices    Invoice[]
 
   @@map("projects")
   @@index([userId])
@@ -338,4 +344,48 @@ model StripeEvent {
   processedAt DateTime @default(now()) @map("processed_at")
 
   @@map("stripe_events")
+}
+
+// An invoice as issued: a snapshot of one project's billed time for a
+// period, so later edits to entries, rates or details never change it.
+model Invoice {
+  id            String    @id @default(cuid())
+  // Per account, in order of issue: 1, 2, 3...
+  sequence      Int
+  // What the client sees, e.g. INV-0007; unique per account.
+  number        String
+  // Calendar dates in the invoice's time zone (YYYY-MM-DD).
+  issueDate     String    @map("issue_date")
+  dueDate       String?   @map("due_date")
+  periodStart   DateTime  @map("period_start")
+  periodEnd     DateTime  @map("period_end")
+  timezone      String
+  currency      String
+  projectName   String    @map("project_name")
+  fromDetails   String    @map("from_details")
+  billTo        String    @map("bill_to")
+  notes         String?
+  // [{ date, description, kind, billedSeconds, rate, amount }]
+  lines         Json
+  // AI usage passed through, when the project bills it: { sessions, amount }.
+  aiUsage       Json?     @map("ai_usage")
+  disclosure    Json      @default("[]")
+  billedSeconds Int       @map("billed_seconds")
+  total         Float
+  // issued | paid | void
+  status        String    @default("issued")
+  paidAt        DateTime? @map("paid_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  userId    String   @map("user_id")
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  // Kept when the project is deleted: an issued invoice outlives it.
+  projectId String?  @map("project_id")
+  project   Project? @relation(fields: [projectId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, sequence])
+  @@unique([userId, number])
+  @@index([projectId])
+  @@map("invoices")
 }

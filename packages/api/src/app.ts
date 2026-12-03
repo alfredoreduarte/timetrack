@@ -30,6 +30,7 @@ import agentEventRoutes from "./routes/agentEvents";
 import mcpRoutes from "./routes/mcp";
 import agentSessionRoutes from "./routes/agentSessions";
 import { shareLinksRouter, publicRouter } from "./routes/shareLinks";
+import invoiceRoutes from "./routes/invoices";
 import billingRoutes, { stripeWebhook } from "./routes/billing";
 
 // Load environment variables
@@ -533,6 +534,7 @@ export function createApp() {
   app.use("/mcp", mcpRoutes);
   app.use("/agent-sessions", agentSessionRoutes);
   app.use("/share-links", shareLinksRouter);
+  app.use("/invoices", invoiceRoutes);
   app.use("/public", publicRouter);
   app.use("/billing", billingRoutes);
 

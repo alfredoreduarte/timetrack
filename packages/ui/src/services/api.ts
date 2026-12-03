@@ -7,6 +7,10 @@ import { ApiKey } from "../store/slices/apiKeysSlice";
 import type {
   AuditEvent,
   BillingStatus,
+  Invoice,
+  InvoiceSettings,
+  InvoiceStatus,
+  InvoiceSummary,
   PublicTimesheetView,
   ShareLink,
   Timer,
@@ -590,6 +594,27 @@ class APIClient {
     markdown: async (params: TimesheetParams) =>
       this.requestText(`/reports/timesheet${query({ ...params, format: "markdown" })}`),
     csv: async (params: TimesheetParams) => this.requestText(`/reports/timesheet${query({ ...params, format: "csv" })}`),
+  };
+
+  invoices = {
+    list: async (projectId?: string) =>
+      (await this.request<{ invoices: InvoiceSummary[] }>("GET", `/invoices${query({ projectId })}`)).invoices,
+    get: async (id: string) => (await this.request<{ invoice: Invoice }>("GET", `/invoices/${encodeURIComponent(id)}`)).invoice,
+    create: async (data: {
+      projectId: string;
+      startDate: string;
+      endDate: string;
+      timezone?: string;
+      dueDays?: number | null;
+      number?: string | null;
+      memo?: string | null;
+      allowOverlap?: boolean;
+    }) => (await this.request<{ invoice: Invoice }>("POST", "/invoices", data)).invoice,
+    update: async (id: string, data: { status?: InvoiceStatus; memo?: string | null }) =>
+      (await this.request<{ invoice: Invoice }>("PATCH", `/invoices/${encodeURIComponent(id)}`, data)).invoice,
+    remove: async (id: string) => this.request<void>("DELETE", `/invoices/${encodeURIComponent(id)}`),
+    settings: async () => this.request<InvoiceSettings>("GET", "/invoices/settings"),
+    saveSettings: async (data: { invoiceDetails: string | null }) => this.request<InvoiceSettings>("PUT", "/invoices/settings", data),
   };
 
   shareLinks = {

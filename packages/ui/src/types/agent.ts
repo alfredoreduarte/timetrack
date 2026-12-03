@@ -92,6 +92,7 @@ export interface PlanLimits {
   historyDays: number | null;
   shareLinks: boolean;
   aiCostLines: boolean;
+  invoices: boolean;
 }
 
 export interface BillingStatus {
@@ -114,4 +115,50 @@ export interface BillingStatus {
 export interface PublicTimesheetView {
   link: { expiresAt: string | null; showAmounts: boolean };
   timesheet: Timesheet;
+}
+
+export type InvoiceStatus = "issued" | "paid" | "void";
+
+export interface InvoiceLine {
+  date: string;
+  description: string;
+  kind: "agent" | "human" | "mixed";
+  billedSeconds: number;
+  rate: number;
+  amount: number;
+}
+
+export interface InvoiceSummary {
+  id: string;
+  sequence: number;
+  number: string;
+  issueDate: string;
+  dueDate: string | null;
+  periodStart: string;
+  periodEnd: string;
+  timezone: string;
+  currency: string;
+  projectId: string | null;
+  projectName: string;
+  billedSeconds: number;
+  total: number;
+  status: InvoiceStatus;
+  paidAt: string | null;
+  createdAt: string;
+}
+
+export interface Invoice extends InvoiceSummary {
+  fromDetails: string;
+  billTo: string;
+  /** The memo printed on the invoice. */
+  notes: string | null;
+  lines: InvoiceLine[];
+  aiUsage: { sessions: number; amount: number } | null;
+  disclosure: string[];
+}
+
+export interface InvoiceSettings {
+  invoiceDetails: string | null;
+  fallbackDetails: string;
+  nextNumber: string;
 }

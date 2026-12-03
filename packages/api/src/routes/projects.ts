@@ -27,6 +27,7 @@ const createProjectSchema = z.object({
   agentHourlyRate: z.number().nonnegative().nullable().optional(),
   includeAiCosts: z.boolean().optional(),
   aiCostMarkupPercent: z.number().min(0).max(100).optional(),
+  billTo: z.string().max(20_000).nullable().optional(),
 });
 
 const updateProjectSchema = z.object({
@@ -43,6 +44,7 @@ const updateProjectSchema = z.object({
   agentHourlyRate: z.number().nonnegative().nullable().optional(),
   includeAiCosts: z.boolean().optional(),
   aiCostMarkupPercent: z.number().min(0).max(100).optional(),
+  billTo: z.string().max(20_000).nullable().optional(),
 });
 
 const resolveSchema = z.object({

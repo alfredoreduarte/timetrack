@@ -3,7 +3,7 @@ import { prisma } from "../utils/database";
 import { createError } from "../middleware/errorHandler";
 import { emitToUser } from "../realtime";
 import { ServiceContext } from "./context";
-import { cleanText } from "./text";
+import { cleanBlock, cleanText } from "./text";
 import { normalizeRepoPatterns } from "./repos";
 
 // Projects and tasks, shared by the REST routes and the MCP endpoint.
@@ -22,6 +22,7 @@ export const projectSelect = {
   agentHourlyRate: true,
   includeAiCosts: true,
   aiCostMarkupPercent: true,
+  billTo: true,
   createdAt: true,
   updatedAt: true,
 } satisfies Prisma.ProjectSelect;
@@ -80,6 +81,8 @@ export interface ProjectInput {
   agentHourlyRate?: number | null;
   includeAiCosts?: boolean;
   aiCostMarkupPercent?: number;
+  // Who invoices for this client are addressed to (multi-line)
+  billTo?: string | null;
 }
 
 const checkOverlap = (v: string | null | undefined) => {
@@ -124,6 +127,7 @@ export async function createProject(ctx: ServiceContext, input: ProjectInput) {
       color: checkColor(input.color) ?? "#3B82F6",
       hourlyRate: checkRate(input.hourlyRate) ?? null,
       repoPatterns: input.repoPatterns ? normalizeRepoPatterns(input.repoPatterns) : [],
+      billTo: cleanBlock(input.billTo, "billTo") ?? null,
       ...policyData(input),
     },
     select: projectSelect,
@@ -152,6 +156,7 @@ export async function updateProject(ctx: ServiceContext, id: string, input: Proj
   }
   if (input.isActive !== undefined) data.isActive = input.isActive;
   if (input.repoPatterns !== undefined) data.repoPatterns = normalizeRepoPatterns(input.repoPatterns);
+  if (input.billTo !== undefined) data.billTo = cleanBlock(input.billTo, "billTo") ?? null;
   Object.assign(data, policyData(input));
 
   const project = await prisma.project.update({ where: { id }, data, select: projectSelect });
