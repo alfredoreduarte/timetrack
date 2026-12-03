@@ -243,17 +243,6 @@ const Invoice: React.FC = () => {
                 <td className="py-2 text-right tabular-nums whitespace-nowrap">{fmt(l.amount)}</td>
               </tr>
             ))}
-            {invoice.aiUsage && invoice.aiUsage.included !== false && (
-              <tr className="align-top">
-                <td className="py-2 pr-3" />
-                <td className="py-2 pr-3" colSpan={3}>
-                  AI usage, at API-equivalent list prices ({invoice.aiUsage.sessions} session{invoice.aiUsage.sessions === 1 ? "" : "s"})
-                </td>
-                <td className="py-2 text-right tabular-nums whitespace-nowrap">
-                  {money(invoice.aiUsage.amount, invoice.aiUsage.currency ?? invoice.currency)}
-                </td>
-              </tr>
-            )}
           </tbody>
           <tfoot>
             <tr className="border-t-2 border-gray-900">
@@ -266,15 +255,6 @@ const Invoice: React.FC = () => {
           </tfoot>
         </table>
 
-        {invoice.aiUsage && invoice.aiUsage.included === false && (
-          <p className="mt-4 text-sm flex justify-between gap-4">
-            <span>
-              Plus AI usage at API-equivalent list prices ({invoice.aiUsage.sessions} session{invoice.aiUsage.sessions === 1 ? "" : "s"}),
-              billed in {invoice.aiUsage.currency} and not part of the total above
-            </span>
-            <span className="tabular-nums font-semibold whitespace-nowrap">{money(invoice.aiUsage.amount, invoice.aiUsage.currency)}</span>
-          </p>
-        )}
         {invoice.notes && <p className="mt-10 text-sm whitespace-pre-line">{invoice.notes}</p>}
         {invoice.disclosure.length > 0 && (
           <footer className="mt-10 border-t border-gray-200 pt-4 text-xs text-gray-500 space-y-1">

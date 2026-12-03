@@ -18,7 +18,6 @@ CREATE TABLE "invoices" (
     "bill_to" TEXT NOT NULL,
     "notes" TEXT,
     "lines" JSONB NOT NULL,
-    "ai_usage" JSONB,
     "disclosure" JSONB NOT NULL DEFAULT '[]',
     "billed_seconds" INTEGER NOT NULL,
     "total" DOUBLE PRECISION NOT NULL,

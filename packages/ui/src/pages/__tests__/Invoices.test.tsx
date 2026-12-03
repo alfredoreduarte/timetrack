@@ -23,7 +23,7 @@ const invoice = {
   projectId: "p1",
   projectName: "Acme",
   billedSeconds: 9000,
-  total: 290.4,
+  total: 275,
   status: "issued",
   paidAt: null,
   createdAt: "2026-04-01T12:00:00.000Z",
@@ -34,7 +34,6 @@ const invoice = {
     { date: "2026-03-02", description: "Agent A: pagination; Code review", kind: "mixed", billedSeconds: 7200, rate: 100, amount: 200 },
     { date: "2026-03-04", description: "Docs", kind: "agent", billedSeconds: 1800, rate: 150, amount: 75 },
   ],
-  aiUsage: { sessions: 1, amount: 15.4, currency: "USD", included: true },
   disclosure: ["When several agents worked on this project at the same time, the overlapping time is billed once."],
 };
 
@@ -59,21 +58,20 @@ beforeEach(() => {
 });
 
 describe("Invoice", () => {
-  it("shows the invoice as issued: both addresses, rows, AI usage, total, memo and disclosure", async () => {
+  it("shows the invoice as issued: both addresses, rows, total, memo and disclosure", async () => {
     renderInvoice();
     expect(await screen.findByText("INV-0007")).toBeInTheDocument();
     expect(screen.getByText(/Ada Dev LLC/).textContent).toBe("Ada Dev LLC\n12 Main St");
     expect(screen.getByText(/Acme Corp/).textContent).toBe("Acme Corp\nbilling@acme.test");
     const rows = within(screen.getByRole("table")).getAllByRole("row");
-    // Header, two lines, AI usage, total.
-    expect(rows).toHaveLength(5);
+    // Header, two lines, total.
+    expect(rows).toHaveLength(4);
     expect(rows[1]).toHaveTextContent("Agent A: pagination; Code review");
     expect(rows[1]).toHaveTextContent("Includes AI-assisted work");
     expect(rows[1]).toHaveTextContent("2h 00m");
     expect(rows[1]).toHaveTextContent("$200.00");
     expect(rows[2]).toHaveTextContent("$150.00/h");
-    expect(rows[3]).toHaveTextContent("AI usage, at API-equivalent list prices (1 session)");
-    expect(rows[4]).toHaveTextContent("$290.40");
+    expect(rows[3]).toHaveTextContent("$275.00");
     expect(screen.getByText("Thanks!")).toBeInTheDocument();
     expect(screen.getByText(/overlapping time is billed once/)).toBeInTheDocument();
     // The period is in the invoice's zone: March 1 to March 31.
@@ -87,26 +85,14 @@ describe("Invoice", () => {
     expect(document.title).toBe("1:02:03 - TimeTrack");
   });
 
-  it("shows AI usage billed in USD apart from a non-USD total, and mid-day period ends", async () => {
+  it("shows a period that starts mid-day with its time", async () => {
     server.use(
       http.get(apiPath("/invoices/inv1"), () =>
-        HttpResponse.json({
-          invoice: {
-            ...invoice,
-            currency: "EUR",
-            total: 275,
-            aiUsage: { sessions: 2, amount: 15.4, currency: "USD", included: false },
-            periodStart: "2026-03-04T15:00:00.000Z",
-            periodEnd: "2026-04-01T03:00:00.000Z",
-          },
-        })
+        HttpResponse.json({ invoice: { ...invoice, periodStart: "2026-03-04T15:00:00.000Z", periodEnd: "2026-04-01T03:00:00.000Z" } })
       )
     );
     renderInvoice();
-    expect(await screen.findByText(/billed in USD and not part of the total above/)).toBeInTheDocument();
-    expect(screen.getByText("$15.40")).toBeInTheDocument();
-    // Header, two lines, total: no AI row inside the EUR table.
-    expect(within(screen.getByRole("table")).getAllByRole("row")).toHaveLength(4);
+    expect(await screen.findByText("INV-0007")).toBeInTheDocument();
     // Starts at 12:00 São Paulo time, ends at the end of March.
     expect(screen.getByText(/Mar 4, 2026, 12:00 PM – Mar 31, 2026|Mar 4, 2026, 12:00 – Mar 31, 2026/)).toBeInTheDocument();
   });
@@ -166,7 +152,7 @@ describe("Invoices", () => {
     renderWithProviders(<Invoices />);
     expect(await screen.findByRole("link", { name: "INV-0007" })).toHaveAttribute("href", "/invoices/inv1");
     expect(screen.getByText("Unpaid")).toBeInTheDocument();
-    expect(screen.getByText("$290.40")).toBeInTheDocument();
+    expect(screen.getByText("$275.00")).toBeInTheDocument();
     const box = await screen.findByLabelText("Your details");
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
     fireEvent.change(box, { target: { value: "New LLC" } });
@@ -279,6 +265,31 @@ describe("CreateInvoiceDialog", () => {
       [false, false],
       [true, false],
     ]);
+  });
+
+  it("says AI usage passed through stays on the timesheet", async () => {
+    window.history.pushState({}, "", "/timesheet");
+    const store = configureStore({ reducer: reducers });
+    renderWithProviders(
+      <Routes>
+        <Route
+          path="/timesheet"
+          element={
+            <CreateInvoiceDialog
+              projects={[{ ...projects[0], includeAiCosts: true }, projects[1]]}
+              projectId="p1"
+              range={range}
+              periodName="Last month"
+              onClose={() => undefined}
+            />
+          }
+        />
+      </Routes>,
+      { store }
+    );
+    expect(screen.getByText(/AI usage this client's timesheet passes through isn't on invoices yet/)).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Client project"), { target: { value: "p2" } });
+    expect(screen.queryByText(/isn't on invoices yet/)).not.toBeInTheDocument();
   });
 
   it("points to the plans when invoices aren't in the plan", async () => {

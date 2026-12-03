@@ -226,7 +226,6 @@ describe("invoice tools", () => {
       periodStart: "2026-03-01T03:00:00.000Z",
       period: { from: "2026-03-01", through: "2026-03-31" },
       timezone: "America/Sao_Paulo",
-      aiUsage: null,
     });
     expect(issued.data.url).toMatch(new RegExp(`/invoices/${issued.data.invoice.id}$`));
     const stored = await prisma.invoice.findUniqueOrThrow({ where: { id: issued.data.invoice.id } });

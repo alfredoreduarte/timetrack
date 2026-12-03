@@ -370,8 +370,6 @@ model Invoice {
   notes         String?
   // [{ date, description, kind, billedSeconds, rate, amount }]
   lines         Json
-  // AI usage passed through, when the project bills it: { sessions, amount }.
-  aiUsage       Json?     @map("ai_usage")
   disclosure    Json      @default("[]")
   billedSeconds Int       @map("billed_seconds")
   total         Float

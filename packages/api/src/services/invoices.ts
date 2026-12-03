@@ -33,19 +33,6 @@ export interface InvoiceLine {
   amount: number;
 }
 
-/**
- * AI usage the project passes through. In the invoice's currency and part of
- * the total when that's USD; otherwise its USD amount, billed alongside.
- */
-export interface InvoiceAiUsage {
-  sessions: number;
-  amount: number;
-  currency: string;
-  included: boolean;
-  /** USD cents billed per timer on this invoice (what later invoices subtract). */
-  timers: Record<string, number>;
-}
-
 /** Where the invoice opens in the web app (to view, print or save as PDF). */
 export const invoiceUrl = (id: string) =>
   `${(process.env.APPLICATION_URL || "http://localhost:3010").replace(/\/$/, "")}/invoices/${encodeURIComponent(id)}`;
@@ -268,8 +255,11 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
       throw createError("This time has no rate: set an hourly rate for the project (or a default one in Settings) first.", 400, "invoice_no_rate");
     }
     const lines = invoiceLines(p, sheet.currency);
-    const markup = "aiCostMarkupPercent" in p.policy ? p.policy.aiCostMarkupPercent : 0;
-    const costTimers = p.costs.map((c) => c.timerId);
+    // Invoices bill time. AI usage a project passes through stays on its
+    // timesheet: billing each session's cost exactly once across voided,
+    // continued and moved invoices needs its own ledger, so its lines
+    // aren't copied here either.
+    const disclosure = p.disclosure.filter((line) => !line.startsWith("AI usage"));
 
     // One issue at a time per account, from the overlap check to the
     // insert, all on this transaction's connection.
@@ -278,48 +268,7 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
         await lockInvoices(tx, ctx.userId);
         if ((await startFor(tx)).getTime() !== start.getTime()) return null;
 
-        // AI usage. Across the project's invoices (not void), a timer's AI
-        // cost adds up to what it has cost this client through the furthest
-        // period invoiced, as of now: this invoice bills that, less what the
-        // others billed for it. So invoices add up to the cost however it
-        // grows, however a session is split between invoices, and when one
-        // is voided and issued again; cost a session reports after its last
-        // invoice is billed on the next one for the client.
-        const billedBefore = new Map<string, number>();
-        const earlier = await tx.invoice.findMany({
-          where: { userId: ctx.userId, projectId: project.id, status: { not: "void" } },
-          select: { aiUsage: true, periodEnd: true },
-        });
-        let through = periodEnd;
-        for (const e of earlier) {
-          if (e.periodEnd > through) through = e.periodEnd;
-          const timers = (e.aiUsage as { timers?: unknown } | null)?.timers;
-          if (!timers || typeof timers !== "object") continue;
-          for (const [timerId, cents] of Object.entries(timers as Record<string, unknown>)) {
-            if (typeof cents === "number") billedBefore.set(timerId, (billedBefore.get(timerId) ?? 0) + cents);
-          }
-        }
-        // Only while the client's policy (and plan) passes AI usage through.
-        const passThrough = "includeAiCosts" in p.policy && p.policy.includeAiCosts;
-        const costToDate = passThrough && (p.costs.length > 0 || billedBefore.size > 0)
-          ? await aiCostToDate(tx, ctx.userId, project.id, [...new Set([...costTimers, ...billedBefore.keys()])], through, now, markup)
-          : new Map<string, number>();
-        const timers: Record<string, number> = {};
-        let aiCents = 0;
-        for (const [timerId, cents] of costToDate) {
-          const due = cents - (billedBefore.get(timerId) ?? 0);
-          if (due > 0) {
-            timers[timerId] = due;
-            aiCents += due;
-          }
-        }
-        const included = p.totals.costsIncluded;
-        const aiUsage: InvoiceAiUsage | null =
-          aiCents > 0
-            ? { sessions: Object.keys(timers).length, amount: aiCents / 100, currency: included ? sheet.currency : "USD", included, timers }
-            : null;
-        // Rows plus the AI usage (part of the total only on a USD invoice).
-        const total = included ? (Math.round(p.totals.timeAmount * 100) + aiCents) / 100 : p.totals.timeAmount;
+
         const count = await tx.invoice.count({ where: { userId: ctx.userId } });
         if (count >= MAX_INVOICES) throw createError(`At most ${MAX_INVOICES} invoices per account`, 400);
 
@@ -334,8 +283,11 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
           // A number in the default format typed by hand ahead of the
           // sequence: default numbering continues after it, even once it's
           // deleted.
+          // (Only within a hundred of it: a typo like INV-999999 doesn't
+          // move numbering for good.)
           const m = /^INV-(\d{1,9})$/.exec(customNumber);
-          highWater = Math.max(sequence, m ? Number(m[1]) : 0);
+          const typed = m ? Number(m[1]) : 0;
+          highWater = typed <= sequence + 100 ? Math.max(sequence, typed) : sequence;
         }
 
         const invoice = await tx.invoice.create({
@@ -355,10 +307,9 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
             billTo: project.billTo ?? project.name,
             notes: memo,
             lines: lines as unknown as Prisma.InputJsonValue,
-            aiUsage: aiUsage === null ? Prisma.DbNull : (aiUsage as unknown as Prisma.InputJsonValue),
-            disclosure: p.disclosure,
+            disclosure,
             billedSeconds: p.totals.billedSeconds,
-            total,
+            total: p.totals.timeAmount,
           },
         });
         // Numbers are never handed out again, even if this invoice is deleted.
@@ -414,60 +365,6 @@ async function highWaterMark(db: Tx | typeof prisma, userId: string): Promise<nu
 }
 
 /** The next sequence and its default number, skipping numbers given to invoices by hand. */
-/**
- * For each timer, the AI cost it has billed to the project from its first
- * segment there up to `until`, in USD cents with the markup: the same cut of
- * the timer's tracked-time line, and the same rounding, as the timesheet's
- * cost lines (segments laid end to end, client by client, each client's in
- * start order).
- */
-async function aiCostToDate(
-  db: Tx | typeof prisma,
-  userId: string,
-  projectId: string,
-  timerIds: string[],
-  until: Date,
-  now: Date,
-  markupPercent: number
-): Promise<Map<string, number>> {
-  const out = new Map<string, number>();
-  if (timerIds.length === 0) return out;
-  const timers = await db.timer.findMany({
-    where: { userId, id: { in: timerIds }, costUsd: { gt: 0 } },
-    select: { id: true, costUsd: true },
-  });
-  if (timers.length === 0) return out;
-  const segments = await db.timeEntry.findMany({
-    where: { userId, timerId: { in: timers.map((t) => t.id) } },
-    orderBy: [{ projectId: { sort: "asc", nulls: "last" } }, { startTime: "asc" }, { id: "asc" }],
-    select: { timerId: true, projectId: true, startTime: true, endTime: true, isRunning: true },
-  });
-  const markup = markupPercent / 100;
-  for (const t of timers) {
-    const own = segments.filter((s) => s.timerId === t.id);
-    const ms = (s: (typeof own)[number]) =>
-      Math.max(0, (s.isRunning || !s.endTime ? now : s.endTime).getTime() - s.startTime.getTime());
-    const totalMs = own.reduce((sum, s) => sum + ms(s), 0);
-    if (!(totalMs > 0)) continue;
-    let before = 0;
-    let lo: number | null = null;
-    let hi: number | null = null;
-    for (const s of own) {
-      const length = ms(s);
-      if (s.projectId === projectId) {
-        if (lo === null) lo = before;
-        if (s.startTime < until) hi = before + Math.min(length, until.getTime() - s.startTime.getTime());
-      }
-      before += length;
-    }
-    if (lo === null || hi === null || !(hi > lo)) continue;
-    const costCents = Math.round((t.costUsd ?? 0) * 100);
-    const R = (x: number, factor: number) => Math.round((costCents * factor * x) / totalMs);
-    out.set(t.id, R(hi, 1) - R(lo, 1) + R(hi, markup) - R(lo, markup));
-  }
-  return out;
-}
-
 async function nextNumbering(db: Tx | typeof prisma, userId: string): Promise<{ sequence: number; number: string }> {
   let sequence = (await highWaterMark(db, userId)) + 1;
   let number = defaultInvoiceNumber(sequence);
