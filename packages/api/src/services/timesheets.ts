@@ -77,6 +77,12 @@ export interface ProjectTimesheet {
     /** False when the sheet isn't in USD: cost lines are listed but not added to totals. */
     costsIncluded: boolean;
     amount: number;
+    /**
+     * Billed time with no rate at all: tracked before any rate was set, so
+     * it bills at 0. A rate set to 0 on purpose (an entry's own, or a flat
+     * agent rate) isn't counted. Owner-only: client views show 0.
+     */
+    unratedSeconds: number;
   };
   lines: TimesheetLine[];
   costs: CostLine[];
@@ -428,9 +434,15 @@ export async function buildTimesheet(
     const lineMap = new Map<string, TimesheetLine>();
     // Notes per line, with the instant each sits at (lines list them in order).
     const lineNotes = new Map<string, Array<{ at: number; body: string }>>();
+    // Billed ms per line from entries with no rate at all (see unratedSeconds),
+    // counted per entry: one line can hold a timer's unrated and rated
+    // segments of a day.
+    const unratedMs = new Map<TimesheetLine, number>();
     for (const e of group) {
       const alloc = bill.allocations.get(e.id);
       if (!alloc) continue;
+      // No rate of its own, and no flat agent rate (0 included) prices it.
+      const unrated = e.hourlyRateSnapshot === null && !(e.isAiGenerated && policy.agentHourlyRate !== null);
       // The timer's text describes the timer's own client; a segment moved
       // elsewhere never borrows it.
       const timerText = e.timer && e.timer.projectId === e.projectId ? e.timer.description : null;
@@ -461,6 +473,7 @@ export async function buildTimesheet(
         line.trackedSeconds += a.trackedMs / 1000;
         line.billedSeconds += a.billedMs / 1000;
         line.amount += a.amount;
+        if (unrated) unratedMs.set(line, (unratedMs.get(line) ?? 0) + a.billedMs);
       }
       // This segment's notes. Each sits at one instant of the segment (when
       // it was written, or the nearest end of the segment if written outside
@@ -593,6 +606,7 @@ export async function buildTimesheet(
         costsIncluded,
         // In the currency's minor unit, like the rows (KWD has 3 decimals).
         amount: Math.round((timeAmount + costsAmount) * unit) / unit,
+        unratedSeconds: secs(billedLines.reduce((s, l) => s + (unratedMs.get(l) ?? 0), 0)),
       },
       lines,
       costs,
@@ -666,6 +680,7 @@ export function redactTimesheet(t: Timesheet, opts: { showAmounts: boolean; show
         costsBilledUsd: money ? p.totals.costsBilledUsd : 0,
         costsIncluded: p.totals.costsIncluded,
         amount: money ? p.totals.amount : 0,
+        unratedSeconds: 0,
       },
       lines: p.lines.map((l) => ({
         date: l.date,

@@ -198,7 +198,7 @@ const CreateInvoiceDialog: React.FC<{
             </p>
             {error.code === "invoice_unrated" && (
               <button className="btn-secondary" disabled={busy} onClick={() => issue({ allowUnrated: true })}>
-                Issue with those hours at $0
+                Issue anyway, those hours at no charge
               </button>
             )}
             {error.code === "invoice_overlap" && (
