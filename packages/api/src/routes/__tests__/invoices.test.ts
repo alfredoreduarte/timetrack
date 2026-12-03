@@ -146,6 +146,18 @@ describe("POST /invoices", () => {
     expect((await api().patch(`/invoices/${first.body.invoice.id}`).set(auth).send({ status: "issued", allowOverlap: true })).status).toBe(200);
   });
 
+  it("still won't when the project was renamed between the two invoices", async () => {
+    const { auth, acme } = await seed();
+    const first = await issue(auth, { projectId: acme.id, ...WEEK });
+    expect((await api().patch(`/invoices/${first.body.invoice.id}`).set(auth).send({ status: "void" })).status).toBe(200);
+    expect((await api().put(`/projects/${acme.id}`).set(auth).send({ name: "Acme Inc" })).status).toBe(200);
+    expect((await issue(auth, { projectId: acme.id, ...WEEK })).status).toBe(201);
+    expect((await api().delete(`/projects/${acme.id}`).set(auth)).status).toBe(200);
+    const restore = await api().patch(`/invoices/${first.body.invoice.id}`).set(auth).send({ status: "issued" });
+    expect(restore.status).toBe(409);
+    expect(restore.body.code).toBe("invoice_overlap");
+  });
+
   it("refuses an invoice of more than 1,000 rows", async () => {
     const { user, auth } = await seed();
     const p = await createProject(user.id, { name: "Rates", hourlyRate: 1 });
@@ -289,7 +301,7 @@ describe("POST /invoices", () => {
     await issue(auth, { projectId: other.id, startDate: "2026-03-03T00:00:00Z", endDate: "2026-03-04T00:00:00Z" }); // empty: 400, nothing stored
     const midInvoice = await prisma.invoice.create({
       data: {
-        userId: other.userId, projectId: other.id, sequence: 99, number: "MID-1", issueDate: "2026-03-05", periodStart: new Date("2026-03-03T00:00:00Z"),
+        userId: other.userId, projectId: other.id, projectRef: other.id, sequence: 99, number: "MID-1", issueDate: "2026-03-05", periodStart: new Date("2026-03-03T00:00:00Z"),
         periodEnd: new Date("2026-03-04T00:00:00Z"), timezone: "UTC", currency: "USD", projectName: "Mid", fromDetails: "x", billTo: "y",
         lines: [], billedSeconds: 0, total: 0,
       },

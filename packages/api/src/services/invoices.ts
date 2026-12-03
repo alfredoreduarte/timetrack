@@ -7,7 +7,7 @@ import { recordAudit } from "./audit";
 import { cleanBlock, cutText, wellFormed } from "./text";
 import { buildTimesheet, currencyDigits, formatMoney, resolveRange, ProjectTimesheet } from "./timesheets";
 import { getEntitlements, planLimitError } from "./entitlements";
-import { localDateKey } from "../billing/time";
+import { localDateKey, localHourMinute } from "../billing/time";
 
 /**
  * Invoices: one project's billed time for a period, issued as a snapshot.
@@ -56,12 +56,7 @@ const printable = (s: string) =>
 /** INV-0007: the default number for the 7th invoice. */
 export const defaultInvoiceNumber = (sequence: number) => `INV-${String(sequence).padStart(4, "0")}`;
 
-const timeFormatters = new Map<string, Intl.DateTimeFormat>();
-const localTime = (d: Date, tz: string) => {
-  let f = timeFormatters.get(tz);
-  if (!f) timeFormatters.set(tz, (f = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" })));
-  return f.format(d);
-};
+const localTime = localHourMinute;
 /**
  * Whether d is the first instant of its local day. Not "the clock reads
  * 00:00": where daylight saving starts at midnight, that day starts at 01:00.
@@ -233,7 +228,7 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
    */
   const startFor = async (db: Tx | typeof prisma): Promise<Date> => {
     if (input.allowOverlap) return range.start;
-    const overlapping = await overlappingInvoices(db, ctx.userId, { projectId: project.id }, range.start, periodEnd);
+    const overlapping = await overlappingInvoices(db, ctx.userId, project.id, range.start, periodEnd);
     let cursor = range.start;
     // The invoice whose end the cursor stopped at: the one to name.
     let last = overlapping[0];
@@ -371,6 +366,7 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
             timezone: tz,
             currency: sheet.currency,
             projectName: project.name,
+            projectRef: project.id,
             fromDetails: user.invoiceDetails ?? `${user.name}\n${user.email}`,
             billTo: project.billTo ?? project.name,
             notes: memo,
@@ -399,22 +395,14 @@ const lockInvoices = (tx: Tx, userId: string) =>
 
 /** Invoices for the project (not void) that bill part of [start, end). */
 /**
- * Live invoices for one client that bill part of [start, end). A deleted
- * project's invoices keep its name (and lose its id), so they're matched by
- * that name.
+ * Live invoices for one client that bill part of [start, end). The client is
+ * the project's id as each invoice keeps it (through renames and deletion).
  */
-const overlappingInvoices = (
-  tx: Tx | typeof prisma,
-  userId: string,
-  client: { projectId: string } | { projectId: null; projectName: string },
-  start: Date,
-  end: Date,
-  exceptId?: string
-) =>
+const overlappingInvoices = (tx: Tx | typeof prisma, userId: string, projectRef: string, start: Date, end: Date, exceptId?: string) =>
   tx.invoice.findMany({
     where: {
       userId,
-      ...client,
+      projectRef,
       status: { not: "void" },
       periodStart: { lt: end },
       periodEnd: { gt: start },
@@ -490,10 +478,7 @@ export async function updateInvoice(
     const data: Prisma.InvoiceUpdateManyMutationInput = {};
     if (input.status !== undefined && input.status !== current.status) {
       if (current.status === "void" && !input.allowOverlap) {
-        const client = current.projectId
-          ? { projectId: current.projectId }
-          : { projectId: null, projectName: current.projectName };
-        const [o] = await overlappingInvoices(tx, ctx.userId, client, current.periodStart, current.periodEnd, id);
+        const [o] = await overlappingInvoices(tx, ctx.userId, current.projectRef, current.periodStart, current.periodEnd, id);
         if (o) throw overlapError(o, current.projectName, "Void that one first to restore this one.");
       }
       data.status = input.status;
