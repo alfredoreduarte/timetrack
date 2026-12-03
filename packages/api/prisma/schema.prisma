@@ -44,6 +44,9 @@ model User {
   passwordResetExpiresAt DateTime?
   // Who the invoices are from: name or business, address, tax id, how to pay.
   invoiceDetails        String?   @map("invoice_details")
+  // The highest invoice sequence ever issued: numbers are never reused, even
+  // after an invoice is deleted.
+  lastInvoiceSequence   Int       @default(0) @map("last_invoice_sequence")
 
   // Relations
   projects     Project[]

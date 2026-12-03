@@ -4,7 +4,7 @@ import { createError } from "../middleware/errorHandler";
 import { sanitizeString } from "../middleware/sanitization";
 import { ServiceContext } from "./context";
 import { recordAudit } from "./audit";
-import { cleanBlock, wellFormed } from "./text";
+import { cleanBlock, cutText, wellFormed } from "./text";
 import { buildTimesheet, currencyDigits, resolveRange, ProjectTimesheet } from "./timesheets";
 import { getEntitlements, planLimitError } from "./entitlements";
 import { localDateKey } from "../billing/time";
@@ -31,9 +31,15 @@ export interface InvoiceLine {
   amount: number;
 }
 
+/**
+ * AI usage the project passes through. In the invoice's currency and part of
+ * the total when that's USD; otherwise its USD amount, billed alongside.
+ */
 export interface InvoiceAiUsage {
   sessions: number;
   amount: number;
+  currency: string;
+  included: boolean;
 }
 
 /** Where the invoice opens in the web app (to view, print or save as PDF). */
@@ -42,6 +48,23 @@ export const invoiceUrl = (id: string) =>
 
 /** INV-0007: the default number for the 7th invoice. */
 export const defaultInvoiceNumber = (sequence: number) => `INV-${String(sequence).padStart(4, "0")}`;
+
+const timeFormatters = new Map<string, Intl.DateTimeFormat>();
+const localTime = (d: Date, tz: string) => {
+  let f = timeFormatters.get(tz);
+  if (!f) timeFormatters.set(tz, (f = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" })));
+  return f.format(d);
+};
+/** A period's start as the reader would say it: the date, and the time unless it's midnight. */
+export const periodStartLabel = (d: Date, tz: string) => {
+  const time = localTime(d, tz);
+  return time === "00:00" ? localDateKey(d, tz) : `${localDateKey(d, tz)} ${time}`;
+};
+/** A period's (exclusive) end: the last day it covers, or the date and time it stops. */
+export const periodEndLabel = (d: Date, tz: string) => {
+  const time = localTime(d, tz);
+  return time === "00:00" ? localDateKey(new Date(d.getTime() - 1), tz) : `${localDateKey(d, tz)} ${time}`;
+};
 
 /** YYYY-MM-DD plus whole days (calendar arithmetic, no time zone involved). */
 export function addDays(dateKey: string, days: number): string {
@@ -66,14 +89,16 @@ export function invoiceLines(p: ProjectTimesheet, currency: string): InvoiceLine
     // Time billed in another row (overlap) doesn't name this row's work.
     if (l.billedSeconds === 0) continue;
     g.kinds.add(l.kind);
-    const description = l.task ? `${l.description} · ${l.task}` : l.description;
+    // A line without a description is named after its task already.
+    const description = l.task && l.task !== l.description ? `${l.description} · ${l.task}` : l.description;
     if (!g.descriptions.includes(description)) g.descriptions.push(description);
   }
   const lines: InvoiceLine[] = [];
   for (const g of groups.values()) {
     if (g.seconds === 0 && g.minor === 0) continue;
     let description = g.descriptions.join("; ");
-    if (description.length > MAX_LINE_DESCRIPTION) description = `${description.slice(0, MAX_LINE_DESCRIPTION - 1).trimEnd()}…`;
+    // Never cutting an emoji in half: Postgres can't store half of one.
+    if (description.length > MAX_LINE_DESCRIPTION) description = `${cutText(description, MAX_LINE_DESCRIPTION - 1).trimEnd()}…`;
     lines.push({
       date: g.date,
       description: description || "Work",
@@ -149,21 +174,6 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
   if (!user) throw createError("User not found", 404);
   if (!project) throw createError("Project not found", 404);
 
-  const sheet = await buildTimesheet(
-    ctx.userId,
-    { startDate: range.start, endDate: periodEnd, projectId: project.id, timezone: range.timezone },
-    { now, showNotes: false }
-  );
-  const p = sheet.projects.find((x) => x.project?.id === project.id);
-  if (!p || p.totals.billedSeconds === 0) {
-    throw createError("There is no billable time for this project in this period.", 400, "invoice_empty");
-  }
-  if (p.totals.amount <= 0) {
-    throw createError("This time has no rate: set an hourly rate for the project (or a default one in Settings) first.", 400, "invoice_no_rate");
-  }
-  const lines = invoiceLines(p, sheet.currency);
-  const aiUsage: InvoiceAiUsage | null =
-    p.totals.costsIncluded && p.totals.costsAmount > 0 ? { sessions: p.costs.length, amount: p.totals.costsAmount } : null;
   const issueDate = localDateKey(now, range.timezone);
 
   // One issue at a time per account, from the overlap check to the insert:
@@ -171,50 +181,53 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
   // next number is read and taken in one go.
   return prisma.$transaction(
     async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${INVOICE_LOCK_SPACE}::int, hashtext(${ctx.userId}))`;
+      await lockInvoices(tx, ctx.userId);
+      let start = range.start;
       if (!input.allowOverlap) {
-        const overlapping = await tx.invoice.findFirst({
-          where: {
-            userId: ctx.userId,
-            projectId: project.id,
-            status: { not: "void" },
-            periodStart: { lt: periodEnd },
-            periodEnd: { gt: range.start },
-          },
-          orderBy: { sequence: "asc" },
-          select: { number: true, periodStart: true, periodEnd: true, timezone: true },
-        });
-        if (overlapping) {
-          const from = localDateKey(overlapping.periodStart, overlapping.timezone);
-          const to = localDateKey(new Date(overlapping.periodEnd.getTime() - 1), overlapping.timezone);
-          throw createError(
-            `${overlapping.number} already bills ${project.name} for ${from} to ${to}, which overlaps this period. Void it first, or issue anyway to bill the overlap twice.`,
-            409,
-            "invoice_overlap"
-          );
+        const overlapping = await overlappingInvoices(tx, ctx.userId, project.id, start, periodEnd);
+        if (overlapping.length > 0) {
+          // Earlier invoices that bill the start of this period (one issued
+          // mid-month for "this month so far", say): continue where they
+          // end. Anything else that overlaps is billing the same time twice.
+          const resume = new Date(Math.max(...overlapping.map((o) => o.periodEnd.getTime())));
+          const blocking = overlapping.find((o) => o.periodStart > start) ?? (resume >= periodEnd ? overlapping[0] : null);
+          if (blocking) throw overlapError(blocking, project.name, "Void it first, or issue anyway to bill the overlap twice.");
+          start = resume;
         }
       }
+
+      const sheet = await buildTimesheet(
+        ctx.userId,
+        { startDate: start, endDate: periodEnd, projectId: project.id, timezone: range.timezone },
+        { now, showNotes: false }
+      );
+      const p = sheet.projects.find((x) => x.project?.id === project.id);
+      if (!p || p.totals.billedSeconds === 0) {
+        throw createError("There is no billable time for this project in this period.", 400, "invoice_empty");
+      }
+      if (p.totals.amount <= 0) {
+        throw createError("This time has no rate: set an hourly rate for the project (or a default one in Settings) first.", 400, "invoice_no_rate");
+      }
+      const lines = invoiceLines(p, sheet.currency);
+      const sessions = new Set(p.costs.map((c) => c.timerId)).size;
+      const aiUsage: InvoiceAiUsage | null = p.totals.costsIncluded
+        ? p.totals.costsAmount > 0
+          ? { sessions, amount: p.totals.costsAmount, currency: sheet.currency, included: true }
+          : null
+        : p.totals.costsBilledUsd > 0
+          ? { sessions, amount: p.totals.costsBilledUsd, currency: "USD", included: false }
+          : null;
+
       const count = await tx.invoice.count({ where: { userId: ctx.userId } });
       if (count >= MAX_INVOICES) throw createError(`At most ${MAX_INVOICES} invoices per account`, 400);
 
-      const last = await tx.invoice.findFirst({
-        where: { userId: ctx.userId },
-        orderBy: { sequence: "desc" },
-        select: { sequence: true },
-      });
-      let sequence = (last?.sequence ?? 0) + 1;
-      const taken = async (number: string) =>
-        (await tx.invoice.count({ where: { userId: ctx.userId, number } })) > 0;
-      let number: string;
+      let { sequence, number } = await nextNumbering(tx, ctx.userId);
       if (customNumber !== null) {
-        if (await taken(customNumber)) {
+        if ((await tx.invoice.count({ where: { userId: ctx.userId, number: customNumber } })) > 0) {
           throw createError(`You already have an invoice numbered ${customNumber}.`, 409, "invoice_number_taken");
         }
         number = customNumber;
-      } else {
-        // A default number already given to an invoice by hand is skipped.
-        number = defaultInvoiceNumber(sequence);
-        while (await taken(number)) number = defaultInvoiceNumber(++sequence);
+        sequence = (await highWaterMark(tx, ctx.userId)) + 1;
       }
 
       const created = await tx.invoice.create({
@@ -225,7 +238,7 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
           number,
           issueDate,
           dueDate: dueDays === null ? null : addDays(issueDate, dueDays),
-          periodStart: range.start,
+          periodStart: start,
           periodEnd,
           timezone: range.timezone,
           currency: sheet.currency,
@@ -240,11 +253,61 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
           total: p.totals.amount,
         },
       });
+      // Numbers are never handed out again, even if this invoice is deleted.
+      await tx.user.update({ where: { id: ctx.userId }, data: { lastInvoiceSequence: sequence } });
       await recordAudit(tx, ctx, { entityType: "invoice", entityId: created.id, action: "create" });
       return created;
     },
-    { timeout: 15_000 }
+    { timeout: 30_000 }
   );
+}
+
+type Tx = Prisma.TransactionClient;
+
+const lockInvoices = (tx: Tx, userId: string) =>
+  tx.$executeRaw`SELECT pg_advisory_xact_lock(${INVOICE_LOCK_SPACE}::int, hashtext(${userId}))`;
+
+/** Invoices for the project (not void) that bill part of [start, end). */
+const overlappingInvoices = (tx: Tx, userId: string, projectId: string, start: Date, end: Date, exceptId?: string) =>
+  tx.invoice.findMany({
+    where: {
+      userId,
+      projectId,
+      status: { not: "void" },
+      periodStart: { lt: end },
+      periodEnd: { gt: start },
+      ...(exceptId ? { id: { not: exceptId } } : {}),
+    },
+    orderBy: { periodStart: "asc" },
+    select: { number: true, periodStart: true, periodEnd: true, timezone: true },
+  });
+
+const overlapError = (
+  o: { number: string; periodStart: Date; periodEnd: Date; timezone: string },
+  projectName: string,
+  advice: string
+) =>
+  createError(
+    `${o.number} already bills ${projectName} for ${periodStartLabel(o.periodStart, o.timezone)} to ${periodEndLabel(o.periodEnd, o.timezone)}, which overlaps this period. ${advice}`,
+    409,
+    "invoice_overlap"
+  );
+
+/** The highest sequence ever issued, deleted invoices included. */
+async function highWaterMark(db: Tx | typeof prisma, userId: string): Promise<number> {
+  const [user, last] = await Promise.all([
+    db.user.findUnique({ where: { id: userId }, select: { lastInvoiceSequence: true } }),
+    db.invoice.findFirst({ where: { userId }, orderBy: { sequence: "desc" }, select: { sequence: true } }),
+  ]);
+  return Math.max(user?.lastInvoiceSequence ?? 0, last?.sequence ?? 0);
+}
+
+/** The next sequence and its default number, skipping numbers given to invoices by hand. */
+async function nextNumbering(db: Tx | typeof prisma, userId: string): Promise<{ sequence: number; number: string }> {
+  let sequence = (await highWaterMark(db, userId)) + 1;
+  let number = defaultInvoiceNumber(sequence);
+  while ((await db.invoice.count({ where: { userId, number } })) > 0) number = defaultInvoiceNumber(++sequence);
+  return { sequence, number };
 }
 
 export async function listInvoices(ctx: ServiceContext, opts: { projectId?: string } = {}) {
@@ -265,7 +328,7 @@ export async function getInvoice(ctx: ServiceContext, id: string) {
 export async function updateInvoice(
   ctx: ServiceContext,
   id: string,
-  input: { status?: InvoiceStatus; memo?: string | null }
+  input: { status?: InvoiceStatus; memo?: string | null; allowOverlap?: boolean }
 ) {
   const current = await getInvoice(ctx, id);
   const data: Prisma.InvoiceUpdateInput = {};
@@ -276,6 +339,14 @@ export async function updateInvoice(
   if (input.memo !== undefined) data.notes = cleanBlock(input.memo, "memo") ?? null;
   if (Object.keys(data).length === 0) return current;
   return prisma.$transaction(async (tx) => {
+    // Restoring a void invoice must not bill a period a newer invoice took over.
+    if (current.status === "void" && data.status !== undefined && data.status !== "void" && !input.allowOverlap) {
+      await lockInvoices(tx, ctx.userId);
+      if (current.projectId) {
+        const [o] = await overlappingInvoices(tx, ctx.userId, current.projectId, current.periodStart, current.periodEnd, id);
+        if (o) throw overlapError(o, current.projectName, "Void that one first to restore this one.");
+      }
+    }
     // Scoped to the account again: the row may have been deleted meanwhile.
     const { count } = await tx.invoice.updateMany({ where: { id, userId: ctx.userId }, data: data as Prisma.InvoiceUpdateManyMutationInput });
     if (count === 0) throw createError("Invoice not found", 404);
@@ -296,16 +367,16 @@ export async function deleteInvoice(ctx: ServiceContext, id: string) {
 }
 
 export async function getInvoiceSettings(ctx: ServiceContext) {
-  const [user, last] = await Promise.all([
+  const [user, next] = await Promise.all([
     prisma.user.findUnique({ where: { id: ctx.userId }, select: { invoiceDetails: true, name: true, email: true } }),
-    prisma.invoice.findFirst({ where: { userId: ctx.userId }, orderBy: { sequence: "desc" }, select: { sequence: true } }),
+    nextNumbering(prisma, ctx.userId),
   ]);
   if (!user) throw createError("User not found", 404);
   return {
     invoiceDetails: user.invoiceDetails,
     /** What invoices say when no details are set. */
     fallbackDetails: `${user.name}\n${user.email}`,
-    nextNumber: defaultInvoiceNumber((last?.sequence ?? 0) + 1),
+    nextNumber: next.number,
   };
 }
 

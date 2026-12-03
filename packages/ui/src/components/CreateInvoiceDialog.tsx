@@ -97,7 +97,10 @@ const CreateInvoiceDialog: React.FC<{
           <h2 id="invoice-title" className="font-semibold text-gray-900">
             Create invoice
           </h2>
-          <p className="text-sm text-gray-600">{periodName}. The invoice keeps these lines and totals even if you edit the time later.</p>
+          <p className="text-sm text-gray-600">
+            {periodName}. If an earlier invoice for this client already bills the start of it, this one starts where that one
+            ended. The invoice keeps its lines and totals even if you edit the time later.
+          </p>
         </div>
         <label className="block text-sm">
           <span className="text-gray-700">Client project</span>
