@@ -35,6 +35,7 @@ import {
   periodStartLabel,
   updateInvoice,
   INVOICE_STATUSES,
+  InvoiceAiUsage,
 } from "../services/invoices";
 import { recordTimerUsage } from "../services/timers";
 import { getEntitlements } from "../services/entitlements";
@@ -60,6 +61,10 @@ Guidance:
 - Log what you accomplished with add_note; these notes become timesheet lines the client reads, so write them for a client.
 - To bill a client, create_invoice for their project and period. If an earlier invoice already bills part of it, it fails and says so; when earlier invoices bill only its start, it says where they stop and continue: true bills from there. Tell the user which period you billed, and never use allowOverlap (billing time twice) unless they confirm.
 - Times are ISO 8601. Never invent times in the future.`;
+
+/** An invoice's AI usage without the per-timer breakdown. */
+const aiUsageSummary = (u: InvoiceAiUsage | null) =>
+  u ? { sessions: u.sessions, amount: u.amount, currency: u.currency, included: u.included } : null;
 
 type ToolResult = { content: Array<{ type: "text"; text: string }>; isError?: boolean };
 
@@ -683,8 +688,12 @@ export function buildMcpServer(ctx: ServiceContext): McpServer {
         endDate: iso.describe("YYYY-MM-DD (end of that local day) or a timestamp with a zone"),
         timezone: z.string().optional(),
         dueDays: z.number().int().min(0).max(365).optional().describe("Days until due; 0 = on receipt"),
-        number: z.string().max(40).optional().describe("Only to override the next INV-0000 number"),
-        memo: z.string().max(2000).optional().describe("Shown on the invoice, e.g. payment terms or thanks"),
+        number: z
+          .preprocess((v) => (v === "" ? undefined : v), z.string().max(40).optional())
+          .describe("Only to override the next INV-0000 number"),
+        memo: z
+          .preprocess((v) => (v === "" ? undefined : v), z.string().max(2000).optional())
+          .describe("Shown on the invoice, e.g. thanks or a PO number"),
         allowOverlap: z.boolean().optional().describe("Bill again time an earlier invoice already covers; only when the user asks"),
         continue: z.boolean().optional().describe("Start where earlier invoices that bill the start of the period stop"),
       },
@@ -705,15 +714,21 @@ export function buildMcpServer(ctx: ServiceContext): McpServer {
             projectName: invoice.projectName,
             issueDate: invoice.issueDate,
             dueDate: invoice.dueDate,
-            // The period it bills, which starts later than asked when it continues earlier invoices.
-            periodStart: periodStartLabel(invoice.periodStart, invoice.timezone),
-            periodEnd: periodEndLabel(invoice.periodEnd, invoice.timezone),
+            // As list_invoices has them: instants, the end exclusive.
+            periodStart: invoice.periodStart,
+            periodEnd: invoice.periodEnd,
+            // The same period as the client reads it, in its time zone: it
+            // starts later than asked when it continues earlier invoices.
+            period: {
+              from: periodStartLabel(invoice.periodStart, invoice.timezone),
+              through: periodEndLabel(invoice.periodEnd, invoice.timezone),
+            },
             timezone: invoice.timezone,
             currency: invoice.currency,
             total: invoice.total,
             billedSeconds: invoice.billedSeconds,
             // AI usage passed through; billed in USD beside a non-USD total when included is false.
-            aiUsage: invoice.aiUsage,
+            aiUsage: aiUsageSummary(invoice.aiUsage as unknown as InvoiceAiUsage | null),
             lines: Array.isArray(invoice.lines) ? invoice.lines.length : 0,
           },
           url: invoiceUrl(invoice.id),

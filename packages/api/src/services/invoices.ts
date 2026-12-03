@@ -42,6 +42,8 @@ export interface InvoiceAiUsage {
   amount: number;
   currency: string;
   included: boolean;
+  /** USD cents billed per timer on this invoice (what later invoices subtract). */
+  timers: Record<string, number>;
 }
 
 /** Where the invoice opens in the web app (to view, print or save as PDF). */
@@ -160,7 +162,7 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
   const endDate = new Date(input.endDate);
   const range = resolveRange({ startDate, endDate, timezone: input.timezone }, now);
   if (range.start >= now) throw createError("startDate must be in the past", 400);
-  const periodEnd = range.end > now ? now : range.end;
+  let periodEnd = range.end > now ? now : range.end;
   const dueDays = input.dueDays === undefined ? 14 : input.dueDays;
   if (dueDays !== null && (!Number.isInteger(dueDays) || dueDays < 0 || dueDays > 365)) {
     throw createError("dueDays must be a whole number of days between 0 and 365", 400);
@@ -178,6 +180,24 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
   if (!user) throw createError("User not found", 404);
   if (!project) throw createError("Project not found", 404);
 
+  // Agent time after a hook-fed timer's last activity is provisional: when
+  // the session turns out to be idle, the idle sweeper ends it there. So an
+  // invoice ends at the earliest last activity of such timers running in the
+  // project; the rest goes on a later, continued invoice once it's settled.
+  const provisional = await prisma.timer.findFirst({
+    where: {
+      userId: ctx.userId,
+      status: "running",
+      idleTimeoutSeconds: { not: null },
+      entries: { some: { isRunning: true, projectId: project.id } },
+    },
+    orderBy: { lastActivityAt: "asc" },
+    select: { lastActivityAt: true },
+  });
+  if (provisional && provisional.lastActivityAt < periodEnd) {
+    periodEnd = provisional.lastActivityAt > range.start ? provisional.lastActivityAt : range.start;
+  }
+
   const issueDate = localDateKey(now, range.timezone);
   const tz = range.timezone;
 
@@ -193,12 +213,16 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
     if (input.allowOverlap) return range.start;
     const overlapping = await overlappingInvoices(db, ctx.userId, project.id, range.start, periodEnd);
     let cursor = range.start;
+    // The invoice whose end the cursor stopped at: the one to name.
+    let last = overlapping[0];
     for (const o of overlapping) {
       if (o.periodStart > cursor) throw overlapError(o, project.name, "Void it first, or issue anyway to bill the overlap twice.");
-      if (o.periodEnd > cursor) cursor = o.periodEnd;
+      if (o.periodEnd > cursor) {
+        cursor = o.periodEnd;
+        last = o;
+      }
     }
     if (cursor.getTime() === range.start.getTime()) return cursor;
-    const last = overlapping[overlapping.length - 1];
     if (cursor >= periodEnd) throw overlapError(last, project.name, "There's nothing left to bill in this period.");
     if (!input.continue) {
       const error = overlapError(
@@ -215,6 +239,13 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
   // The timesheet is built outside the lock (its queries use the shared
   // connection pool); under the lock the start is worked out again, and a
   // change made meanwhile by another issue means building it again.
+  if (periodEnd <= range.start) {
+    throw createError(
+      `An agent session in ${project.name} has been quiet since before this period started; nothing to bill until it's settled.`,
+      400,
+      "invoice_empty"
+    );
+  }
   for (let attempt = 0; attempt < 3; attempt++) {
     const start = await startFor(prisma);
     const sheet = await buildTimesheet(
@@ -237,14 +268,8 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
       throw createError("This time has no rate: set an hourly rate for the project (or a default one in Settings) first.", 400, "invoice_no_rate");
     }
     const lines = invoiceLines(p, sheet.currency);
-    const sessions = new Set(p.costs.map((c) => c.timerId)).size;
-    const aiUsage: InvoiceAiUsage | null = p.totals.costsIncluded
-      ? p.totals.costsAmount > 0
-        ? { sessions, amount: p.totals.costsAmount, currency: sheet.currency, included: true }
-        : null
-      : p.totals.costsBilledUsd > 0
-        ? { sessions, amount: p.totals.costsBilledUsd, currency: "USD", included: false }
-        : null;
+    const markup = "aiCostMarkupPercent" in p.policy ? p.policy.aiCostMarkupPercent : 0;
+    const costTimers = p.costs.map((c) => c.timerId);
 
     // One issue at a time per account, from the overlap check to the
     // insert, all on this transaction's connection.
@@ -252,6 +277,49 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
       async (tx) => {
         await lockInvoices(tx, ctx.userId);
         if ((await startFor(tx)).getTime() !== start.getTime()) return null;
+
+        // AI usage. Across the project's invoices (not void), a timer's AI
+        // cost adds up to what it has cost this client through the furthest
+        // period invoiced, as of now: this invoice bills that, less what the
+        // others billed for it. So invoices add up to the cost however it
+        // grows, however a session is split between invoices, and when one
+        // is voided and issued again; cost a session reports after its last
+        // invoice is billed on the next one for the client.
+        const billedBefore = new Map<string, number>();
+        const earlier = await tx.invoice.findMany({
+          where: { userId: ctx.userId, projectId: project.id, status: { not: "void" } },
+          select: { aiUsage: true, periodEnd: true },
+        });
+        let through = periodEnd;
+        for (const e of earlier) {
+          if (e.periodEnd > through) through = e.periodEnd;
+          const timers = (e.aiUsage as { timers?: unknown } | null)?.timers;
+          if (!timers || typeof timers !== "object") continue;
+          for (const [timerId, cents] of Object.entries(timers as Record<string, unknown>)) {
+            if (typeof cents === "number") billedBefore.set(timerId, (billedBefore.get(timerId) ?? 0) + cents);
+          }
+        }
+        // Only while the client's policy (and plan) passes AI usage through.
+        const passThrough = "includeAiCosts" in p.policy && p.policy.includeAiCosts;
+        const costToDate = passThrough && (p.costs.length > 0 || billedBefore.size > 0)
+          ? await aiCostToDate(tx, ctx.userId, project.id, [...new Set([...costTimers, ...billedBefore.keys()])], through, now, markup)
+          : new Map<string, number>();
+        const timers: Record<string, number> = {};
+        let aiCents = 0;
+        for (const [timerId, cents] of costToDate) {
+          const due = cents - (billedBefore.get(timerId) ?? 0);
+          if (due > 0) {
+            timers[timerId] = due;
+            aiCents += due;
+          }
+        }
+        const included = p.totals.costsIncluded;
+        const aiUsage: InvoiceAiUsage | null =
+          aiCents > 0
+            ? { sessions: Object.keys(timers).length, amount: aiCents / 100, currency: included ? sheet.currency : "USD", included, timers }
+            : null;
+        // Rows plus the AI usage (part of the total only on a USD invoice).
+        const total = included ? (Math.round(p.totals.timeAmount * 100) + aiCents) / 100 : p.totals.timeAmount;
         const count = await tx.invoice.count({ where: { userId: ctx.userId } });
         if (count >= MAX_INVOICES) throw createError(`At most ${MAX_INVOICES} invoices per account`, 400);
 
@@ -290,7 +358,7 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
             aiUsage: aiUsage === null ? Prisma.DbNull : (aiUsage as unknown as Prisma.InputJsonValue),
             disclosure: p.disclosure,
             billedSeconds: p.totals.billedSeconds,
-            total: p.totals.amount,
+            total,
           },
         });
         // Numbers are never handed out again, even if this invoice is deleted.
@@ -346,6 +414,60 @@ async function highWaterMark(db: Tx | typeof prisma, userId: string): Promise<nu
 }
 
 /** The next sequence and its default number, skipping numbers given to invoices by hand. */
+/**
+ * For each timer, the AI cost it has billed to the project from its first
+ * segment there up to `until`, in USD cents with the markup: the same cut of
+ * the timer's tracked-time line, and the same rounding, as the timesheet's
+ * cost lines (segments laid end to end, client by client, each client's in
+ * start order).
+ */
+async function aiCostToDate(
+  db: Tx | typeof prisma,
+  userId: string,
+  projectId: string,
+  timerIds: string[],
+  until: Date,
+  now: Date,
+  markupPercent: number
+): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (timerIds.length === 0) return out;
+  const timers = await db.timer.findMany({
+    where: { userId, id: { in: timerIds }, costUsd: { gt: 0 } },
+    select: { id: true, costUsd: true },
+  });
+  if (timers.length === 0) return out;
+  const segments = await db.timeEntry.findMany({
+    where: { userId, timerId: { in: timers.map((t) => t.id) } },
+    orderBy: [{ projectId: { sort: "asc", nulls: "last" } }, { startTime: "asc" }, { id: "asc" }],
+    select: { timerId: true, projectId: true, startTime: true, endTime: true, isRunning: true },
+  });
+  const markup = markupPercent / 100;
+  for (const t of timers) {
+    const own = segments.filter((s) => s.timerId === t.id);
+    const ms = (s: (typeof own)[number]) =>
+      Math.max(0, (s.isRunning || !s.endTime ? now : s.endTime).getTime() - s.startTime.getTime());
+    const totalMs = own.reduce((sum, s) => sum + ms(s), 0);
+    if (!(totalMs > 0)) continue;
+    let before = 0;
+    let lo: number | null = null;
+    let hi: number | null = null;
+    for (const s of own) {
+      const length = ms(s);
+      if (s.projectId === projectId) {
+        if (lo === null) lo = before;
+        if (s.startTime < until) hi = before + Math.min(length, until.getTime() - s.startTime.getTime());
+      }
+      before += length;
+    }
+    if (lo === null || hi === null || !(hi > lo)) continue;
+    const costCents = Math.round((t.costUsd ?? 0) * 100);
+    const R = (x: number, factor: number) => Math.round((costCents * factor * x) / totalMs);
+    out.set(t.id, R(hi, 1) - R(lo, 1) + R(hi, markup) - R(lo, markup));
+  }
+  return out;
+}
+
 async function nextNumbering(db: Tx | typeof prisma, userId: string): Promise<{ sequence: number; number: string }> {
   let sequence = (await highWaterMark(db, userId)) + 1;
   let number = defaultInvoiceNumber(sequence);
@@ -373,26 +495,27 @@ export async function updateInvoice(
   id: string,
   input: { status?: InvoiceStatus; memo?: string | null; allowOverlap?: boolean }
 ) {
-  const current = await getInvoice(ctx, id);
-  const data: Prisma.InvoiceUpdateInput = {};
-  if (input.status !== undefined && input.status !== current.status) {
-    data.status = input.status;
-    data.paidAt = input.status === "paid" ? ctx.now() : null;
-  }
-  if (input.memo !== undefined) data.notes = cleanBlock(input.memo, "memo") ?? null;
-  if (Object.keys(data).length === 0) return current;
+  const memo = input.memo === undefined ? undefined : (cleanBlock(input.memo, "memo") ?? null);
+  await getInvoice(ctx, id);
   return prisma.$transaction(async (tx) => {
-    // Restoring a void invoice must not bill a period a newer invoice took over.
-    if (current.status === "void" && data.status !== undefined && data.status !== "void" && !input.allowOverlap) {
-      await lockInvoices(tx, ctx.userId);
-      if (current.projectId) {
+    // Status changes go one at a time per account, deciding from the
+    // invoice as it is now: restoring a void invoice must not bill a period
+    // a newer invoice took over meanwhile.
+    if (input.status !== undefined) await lockInvoices(tx, ctx.userId);
+    const current = await tx.invoice.findFirst({ where: { id, userId: ctx.userId } });
+    if (!current) throw createError("Invoice not found", 404);
+    const data: Prisma.InvoiceUpdateManyMutationInput = {};
+    if (input.status !== undefined && input.status !== current.status) {
+      if (current.status === "void" && !input.allowOverlap && current.projectId) {
         const [o] = await overlappingInvoices(tx, ctx.userId, current.projectId, current.periodStart, current.periodEnd, id);
         if (o) throw overlapError(o, current.projectName, "Void that one first to restore this one.");
       }
+      data.status = input.status;
+      data.paidAt = input.status === "paid" ? ctx.now() : null;
     }
-    // Scoped to the account again: the row may have been deleted meanwhile.
-    const { count } = await tx.invoice.updateMany({ where: { id, userId: ctx.userId }, data: data as Prisma.InvoiceUpdateManyMutationInput });
-    if (count === 0) throw createError("Invoice not found", 404);
+    if (memo !== undefined && memo !== current.notes) data.notes = memo;
+    if (Object.keys(data).length === 0) return current;
+    await tx.invoice.updateMany({ where: { id, userId: ctx.userId }, data });
     const changes: Record<string, { from: unknown; to: unknown }> = {};
     if (data.status !== undefined) changes.status = { from: current.status, to: data.status };
     if (data.notes !== undefined) changes.memo = { from: current.notes, to: data.notes };

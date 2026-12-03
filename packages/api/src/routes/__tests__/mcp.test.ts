@@ -214,7 +214,8 @@ describe("invoice tools", () => {
     await prisma.timer.update({ where: { id: t.data.timer.id }, data: { status: "stopped" } });
 
     const range = { projectId: acme.id, startDate: "2026-03-01", endDate: "2026-03-31", timezone: "America/Sao_Paulo" };
-    const issued = await call(key.auth, "create_invoice", { ...range, dueDays: 30, memo: "Thanks!" });
+    // Agents often send "" for an optional field they don't use.
+    const issued = await call(key.auth, "create_invoice", { ...range, dueDays: 30, memo: "Thanks!", number: "" });
     expect(issued.isError).toBe(false);
     expect(issued.data.invoice).toMatchObject({
       number: "INV-0001",
@@ -222,8 +223,8 @@ describe("invoice tools", () => {
       total: 240,
       currency: "USD",
       lines: 1,
-      periodStart: "2026-03-01",
-      periodEnd: "2026-03-31",
+      periodStart: "2026-03-01T03:00:00.000Z",
+      period: { from: "2026-03-01", through: "2026-03-31" },
       timezone: "America/Sao_Paulo",
       aiUsage: null,
     });
@@ -237,9 +238,9 @@ describe("invoice tools", () => {
     expect(again.isError).toBe(true);
     expect(again.text).toMatch(/INV-0001 already bills Acme/);
 
-    expect((await call(key.auth, "update_invoice", { invoiceId: issued.data.invoice.id, status: "paid", memo: "x" })).text).not.toMatch(
-      /memo/
-    );
+    // update_invoice sets status only: a memo sent along is not applied.
+    await call(key.auth, "update_invoice", { invoiceId: issued.data.invoice.id, status: "issued", memo: "Pay to IBAN XX00" });
+    expect((await prisma.invoice.findUniqueOrThrow({ where: { id: issued.data.invoice.id } })).notes).toBe("Thanks!");
     const paid = await call(key.auth, "update_invoice", { invoiceId: issued.data.invoice.id, status: "paid" });
     expect(paid.data.invoice.status).toBe("paid");
     const list = await call(key.auth, "list_invoices", {});

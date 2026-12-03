@@ -1,3 +1,4 @@
+import jwt from "jsonwebtoken";
 import { prisma } from "../../utils/database";
 import { api, resetDb, createUser, createApiKey, createProject, disconnect } from "../../test/helpers";
 import { addDays, defaultInvoiceNumber } from "../../services/invoices";
@@ -46,6 +47,9 @@ async function seed() {
 }
 
 const issue = (auth: Record<string, string>, body: Record<string, unknown>) => api().post("/invoices").set(auth).send(body);
+const auth = (user: { id: string; email: string }) => ({
+  Authorization: `Bearer ${jwt.sign({ userId: user.id, email: user.email }, process.env.JWT_SECRET as string, { expiresIn: "1h" })}`,
+});
 
 describe("POST /invoices", () => {
   it("issues an invoice: rows per day and rate, the timesheet's total, the next number, due in 14 days", async () => {
@@ -239,6 +243,65 @@ describe("POST /invoices", () => {
     expect(res.body.invoice.lines[0].description).toBe("Design");
   });
 
+  it("bills a session's AI cost once across an invoice and its continuation, however the cost grows", async () => {
+    const { auth, acme, timerA } = await seed();
+    await api().put(`/projects/${acme.id}`).set(auth).send({ includeAiCosts: true });
+    const usage = (inputTokens: number) =>
+      api().post(`/timers/${timerA}/usage`).set(auth).send({ usage: { "claude-opus-5-5": { inputTokens, outputTokens: 0 } } });
+    await usage(3_000_000); // $12 so far
+    // Agent A runs 9:00–10:30; the first invoice covers 1 h of its 1.5 h: $8.
+    const first = (await issue(auth, { projectId: acme.id, startDate: WEEK.startDate, endDate: "2026-03-02T10:00:00Z" })).body.invoice;
+    expect(first.aiUsage).toMatchObject({ sessions: 1, amount: 8, included: true });
+    expect(first.total).toBe(100 + 8);
+    // The session's reported cost grows to $18 afterwards.
+    await usage(4_500_000);
+    const rest = (await issue(auth, { projectId: acme.id, ...WEEK, continue: true })).body.invoice;
+    // $18 in all: $8 already billed, $10 now (not 18 × 30/90 = $6).
+    expect(rest.aiUsage).toMatchObject({ sessions: 1, amount: 10 });
+    expect(first.aiUsage.amount + rest.aiUsage.amount).toBe(18);
+    // Voiding the first invoice: a new one bills its share again.
+    await api().patch(`/invoices/${first.id}`).set(auth).send({ status: "void" });
+    const again = (await issue(auth, { projectId: acme.id, startDate: WEEK.startDate, endDate: "2026-03-02T10:00:00Z" })).body.invoice;
+    // $18 billed through Mar 8, less the continuation's $10.
+    expect(again.aiUsage.amount).toBe(8);
+  });
+
+  it("bills AI cost reported only after an invoice on the next one", async () => {
+    const { auth, acme, timerA } = await seed();
+    await api().put(`/projects/${acme.id}`).set(auth).send({ includeAiCosts: true });
+    const first = (await issue(auth, { projectId: acme.id, startDate: WEEK.startDate, endDate: "2026-03-02T10:00:00Z" })).body.invoice;
+    expect(first.aiUsage).toBeNull();
+    await api().post(`/timers/${timerA}/usage`).set(auth).send({ usage: { "claude-opus-5-5": { inputTokens: 3_000_000 } } }); // $12
+    const rest = (await issue(auth, { projectId: acme.id, ...WEEK, continue: true })).body.invoice;
+    expect(rest.aiUsage).toMatchObject({ amount: 12 });
+  });
+
+  it("ends an invoice at the last activity of an agent session that may be idle", async () => {
+    const { user, key, acme } = await seed();
+    await prisma.project.update({ where: { id: acme.id }, data: { repoPatterns: ["/Users/dev/acme"] } });
+    await api().post("/agent-events").set(key.auth).send({ hook_event_name: "SessionStart", session_id: "idle-1", cwd: "/Users/dev/acme", source: "startup" });
+    const timer = await prisma.timer.findFirstOrThrow({ where: { userId: user.id, sessionKey: "idle-1" } });
+    expect(timer.idleTimeoutSeconds).not.toBeNull();
+    const hourAgo = new Date(Date.now() - 3600_000);
+    const lastActivity = new Date(Date.now() - 600_000);
+    await prisma.timeEntry.updateMany({ where: { timerId: timer.id }, data: { startTime: hourAgo, projectId: acme.id } });
+    await prisma.timer.update({ where: { id: timer.id }, data: { lastActivityAt: lastActivity, projectId: acme.id } });
+    const res = await issue(auth(user), { projectId: acme.id, startDate: new Date(Date.now() - 2 * 3600_000).toISOString(), endDate: new Date(Date.now() + 86400_000).toISOString() });
+    expect(res.status).toBe(201);
+    expect(new Date(res.body.invoice.periodEnd).getTime()).toBe(lastActivity.getTime());
+    expect(res.body.invoice.billedSeconds).toBe(3000);
+  });
+
+  it("names the invoice whose end it stopped at", async () => {
+    const { auth, acme } = await seed();
+    await issue(auth, { projectId: acme.id, startDate: WEEK.startDate, endDate: "2026-03-05T00:00:00Z" });
+    await issue(auth, { projectId: acme.id, startDate: "2026-03-02T00:00:00Z", endDate: "2026-03-03T00:00:00Z", allowOverlap: true });
+    const res = await issue(auth, { projectId: acme.id, ...WEEK });
+    expect(res.status).toBe(409);
+    expect(res.body.error).toMatch(/^INV-0001 already bills Acme/);
+    expect(res.body.details).toEqual({ continueFrom: "2026-03-05T00:00:00.000Z" });
+  });
+
   it("bills AI usage in USD alongside a non-USD total, as the disclosure says", async () => {
     const { user, auth, acme, timerA } = await seed();
     await prisma.user.update({ where: { id: user.id }, data: { currency: "EUR" } });
@@ -249,6 +312,7 @@ describe("POST /invoices", () => {
       .send({ usage: { "claude-opus-5-5": { inputTokens: 1_000_000, outputTokens: 500_000 } } }); // $14 + 10%
     const inv = (await issue(auth, { projectId: acme.id, ...WEEK })).body.invoice;
     expect(inv).toMatchObject({ currency: "EUR", total: 400, aiUsage: { sessions: 1, amount: 15.4, currency: "USD", included: false } });
+    expect(inv.aiUsage.timers).toEqual({ [timerA]: 1540 });
     expect(inv.disclosure.join(" ")).toMatch(/priced in USD and is not included in the EUR total/);
   });
 
@@ -345,7 +409,7 @@ describe("POST /invoices", () => {
       .set(auth)
       .send({ usage: { "claude-opus-5-5": { inputTokens: 1_000_000, outputTokens: 500_000 } } }); // $4 + $10
     const inv = (await issue(auth, { projectId: acme.id, ...WEEK })).body.invoice;
-    expect(inv.aiUsage).toEqual({ sessions: 1, amount: 15.4, currency: "USD", included: true });
+    expect(inv.aiUsage).toEqual({ sessions: 1, amount: 15.4, currency: "USD", included: true, timers: { [timerA]: 1540 } });
     expect(inv.total).toBeCloseTo(415.4);
     const rows = inv.lines.reduce((s: number, l: { amount: number }) => s + l.amount, 0);
     expect(rows + inv.aiUsage.amount).toBeCloseTo(inv.total);
