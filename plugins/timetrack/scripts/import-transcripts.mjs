@@ -205,12 +205,14 @@ const codexTokens = (o) => Object.fromEntries(CODEX_TOKEN_FIELDS.map((f) => [f, 
  *
  * Tokens: each response's usage is a token_usage_record, counted once per
  * response id (a forked or reverted thread starts a new file that doesn't
- * repeat them). Rollouts from Codex versions without those records only
- * have token_count totals, which are cumulative per thread and start from
- * the parent's in a fork or the restored value after a revert; there each
- * event adds what grew since the previous one, and the first event of a
- * file (or one whose total went down) adds only its own last response.
- * Either way the tokens go to the model of the current turn.
+ * repeat them). Codex versions before those records only wrote token_count
+ * totals, which are cumulative per thread and start from the parent's in a
+ * fork or the restored value after a revert; there each event adds what
+ * grew since the previous one, and the first event of a file (or one whose
+ * total went down) adds only its own last response. A session started
+ * before a Codex upgrade and resumed after it has both: its totals count
+ * until its first record (which comes before its turn's token_count), the
+ * records after. Either way the tokens go to the model of the current turn.
  */
 async function readCodexRollout(file, only) {
   let lines;
@@ -222,7 +224,7 @@ async function readCodexRollout(file, only) {
   let s = null;
   let model = null;
   let previous = null;
-  let sawRecords = false;
+  let recordsStarted = false;
   const fromRecords = {};
   const fromTotals = {};
   try {
@@ -256,7 +258,7 @@ async function readCodexRollout(file, only) {
       } else if (o.type === "turn_context" && typeof p.model === "string" && p.model) {
         model = p.model;
       } else if (o.type === "token_usage_record" && typeof p.usage === "object" && p.usage !== null) {
-        sawRecords = true;
+        recordsStarted = true;
         if (typeof p.response_id === "string" && p.response_id) {
           const key = `codex-response:${p.response_id}`;
           if (s.seen.has(key)) continue;
@@ -273,16 +275,18 @@ async function readCodexRollout(file, only) {
           ? Object.fromEntries(CODEX_TOKEN_FIELDS.map((f) => [f, total[f] - previous[f]]))
           : (last ?? total);
         previous = total;
-        if (model) addCodexUsage(fromTotals, model, added);
+        if (model && !recordsStarted) addCodexUsage(fromTotals, model, added);
       }
     }
   } catch {
     // unreadable file: skip it
   }
   if (!s) return;
-  for (const [m, u] of Object.entries(sawRecords ? fromRecords : fromTotals)) {
-    const total = (s.usage[m] ||= { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
-    for (const k of Object.keys(total)) total[k] += u[k];
+  for (const part of [fromTotals, fromRecords]) {
+    for (const [m, u] of Object.entries(part)) {
+      const total = (s.usage[m] ||= { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+      for (const k of Object.keys(total)) total[k] += u[k];
+    }
   }
 }
 

@@ -149,20 +149,20 @@ const Integrations: React.FC = () => {
         ) : (
           <li className="card p-5 space-y-3">
             <h2 className="font-semibold text-gray-900">2. Install the Codex hooks</h2>
-            <p className="text-sm text-gray-600">Run this in your terminal:</p>
+            <p className="text-sm text-gray-600">
+              Add your key to your shell profile (<code>~/.zshrc</code> or <code>~/.bashrc</code>) and open a new terminal:
+            </p>
+            <Snippet code={codexEnv} label="Shell profile lines" />
+            <p className="text-sm text-gray-600">Then run this in that terminal:</p>
             <Snippet
               code={`curl -fsSL ${CODEX_INSTALL_URL} | ${customApi ? `TIMETRACK_API_URL=${base} ` : ""}sh`}
               label="Install command"
             />
             <p className="text-xs text-gray-500">
               It adds TimeTrack's hooks to <code>~/.codex/hooks.json</code> (your other hooks stay as they are) and the TimeTrack MCP
-              server, and keeps your key out of the shells Codex runs commands in. The hooks send only the session id, folder and git repo — never prompts or code. Your last 30 days of Codex
-              sessions are imported on the first session.
+              server, keeps your key out of the environment of the commands Codex runs, and imports your last 30 days of Codex
+              sessions. The hooks send only the session id, folder and git repo — never prompts or code.
             </p>
-            <p className="text-sm text-gray-600">
-              Then add your key to your shell profile (<code>~/.zshrc</code> or <code>~/.bashrc</code>) and open a new terminal:
-            </p>
-            <Snippet code={codexEnv} label="Shell profile lines" />
           </li>
         )}
 

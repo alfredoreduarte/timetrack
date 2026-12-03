@@ -51,46 +51,52 @@ timesheets.
 
 ## Codex
 
-The OpenAI Codex CLI runs the same hook script. Install it with:
-
-```
-curl -fsSL https://raw.githubusercontent.com/alfredoreduarte/timetrack/main/plugins/timetrack/codex/install.sh | sh
-```
-
-The script puts the hook and the history importer in `~/.codex/timetrack/`, adds its entries to
-`~/.codex/hooks.json` (your other hooks stay as they are; the first time the
-file is changed, the original is kept as `hooks.json.before-timetrack`) and
-adds the `timetrack` MCP server with `codex mcp add`. Running it again
-updates the hook, and TimeTrack's entries in place: nothing else in the file
-moves or changes, so the hooks you trusted stay trusted. A symlinked
-`hooks.json` is edited where it points. It also adds `TIMETRACK_API_KEY` to
-`shell_environment_policy.exclude` in `~/.codex/config.toml`, so the shells
-Codex runs commands in (and so the model) can't read your key; the hooks and
-the MCP server still get it. If your config already sets a
-`shell_environment_policy`, it's left alone and the script tells you what to
-add. It needs `curl`, and `node` or
-`python3`.
-
-Then:
+The OpenAI Codex CLI runs the same hook script.
 
 1. Put your API key in your shell profile (`~/.zshrc`, `~/.bashrc`) — create
-   one in TimeTrack under **Integrations**: `export TIMETRACK_API_KEY=tt_...`
-   The hook and the MCP server both read it from there; the script never
-   writes it anywhere. (Self-hosting? Also set `TIMETRACK_API_URL`, and
-   when you run the script.)
-2. Open a new terminal, start `codex` and run `/hooks` to trust the TimeTrack
-   hooks. Codex skips new hooks until you trust them, without a warning.
+   one in TimeTrack under **Integrations** — and open a new terminal:
+   `export TIMETRACK_API_KEY=tt_...` The hook and the MCP server both read
+   it from there; the script never writes it anywhere. (Self-hosting? Also
+   set `TIMETRACK_API_URL`.)
+2. Run:
+
+   ```
+   curl -fsSL https://raw.githubusercontent.com/alfredoreduarte/timetrack/main/plugins/timetrack/codex/install.sh | sh
+   ```
+
+3. Start `codex` and run `/hooks` to trust the TimeTrack hooks. Codex skips
+   new hooks until you trust them, without a warning.
+
+The script puts the hook and the history importer in `~/.codex/timetrack/`
+and adds the hook's entries to `~/.codex/hooks.json`: your other hooks stay
+as they are, the first time the file is changed the original is kept as
+`hooks.json.before-timetrack`, and a symlinked `hooks.json` is edited where
+it points. It adds the `timetrack` MCP server with `codex mcp add`. With the
+key already set, it imports your last 30 days of Codex sessions right away
+(needs Node 18+; `TIMETRACK_IMPORT_HISTORY=false` skips it); otherwise the
+first session after you trust the hooks does. Running it again updates the
+hook, and TimeTrack's entries where they are: nothing in the file is removed
+or moved, so the hooks you trusted stay trusted. It needs `curl`, and `node`
+or `python3`.
+
+It also adds `TIMETRACK_API_KEY` to `shell_environment_policy.exclude` in
+`~/.codex/config.toml`, which keeps the key out of the environment of the
+commands Codex runs, so it doesn't show up in `env`, logs or anything those
+commands start; the hooks and the MCP server still get it. If your config
+already sets a top-level `shell_environment_policy`, it's left alone and the
+script tells you what to add. Your shell profile is still a file an agent can
+read: if the key ever leaks, revoke it in TimeTrack and create a new one.
 
 Sessions then behave as described above: a timer per session, paused at the
 last activity, stopped when the session ends, matched to a project by repo.
-On the first session, your last 30 days of Codex sessions are imported in the
-background (needs Node 18+; set `TIMETRACK_IMPORT_HISTORY=false` to skip it).
-To import again, preview first:
+To import past sessions again, preview first:
 `node ~/.codex/timetrack/import-transcripts.mjs --agent codex --dry-run`
-(with `TIMETRACK_API_URL` set). Codex has no published prices for its
-models here, so Codex sessions carry no AI usage cost lines. To remove it: delete
-`~/.codex/timetrack`, remove the entries that run `timetrack/track.sh` from
-`~/.codex/hooks.json`, and run `codex mcp remove timetrack`.
+(with `TIMETRACK_API_URL` set; add `--include-tracked` to import time that
+was already tracked another way, e.g. through the MCP tools). Codex has no
+published prices for its models here, so Codex sessions carry no AI usage
+cost lines. To remove it: delete `~/.codex/timetrack`, remove the entries
+that run `timetrack/track.sh` from `~/.codex/hooks.json`, and run
+`codex mcp remove timetrack`.
 
 ## Privacy
 
