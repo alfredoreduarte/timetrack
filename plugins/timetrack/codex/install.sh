@@ -9,10 +9,16 @@
 # 2. Adds its entries to $CODEX_HOME/hooks.json and leaves every other hook
 #    as it is, where it is. Running this again updates TimeTrack's entries
 #    in place and changes nothing else.
-# 3. Keeps TIMETRACK_API_KEY out of the shells Codex runs commands in
-#    (shell_environment_policy.exclude in $CODEX_HOME/config.toml), so the
-#    model can't read the key; the hooks and the MCP server still get it.
+# 3. Keeps TIMETRACK_API_KEY out of the environment of the commands Codex
+#    runs (shell_environment_policy.exclude in $CODEX_HOME/config.toml), so
+#    it doesn't show up in `env`, logs or child processes; the hooks and the
+#    MCP server still get it. (Your shell profile is still a file an agent
+#    can read: if the key ever leaks, revoke it in TimeTrack.)
 # 4. Registers the TimeTrack MCP server with `codex mcp add`.
+# 5. With TIMETRACK_API_KEY already set, imports your last 30 days of Codex
+#    sessions right away, before any session can track time another way
+#    (which would make the import start after that). Otherwise the first
+#    session after you trust the hooks does it.
 #
 # It never writes your API key anywhere: the hook and the MCP server read
 # TIMETRACK_API_KEY from your environment. TIMETRACK_API_URL points both at
@@ -56,11 +62,12 @@ fetch hooks/track.sh track.sh "#!/bin/sh"
 sh -n "$DEST/track.sh.download" 2>/dev/null || { cleanup; fail "the downloaded track.sh doesn't look right; nothing was changed."; }
 fetch scripts/import-transcripts.mjs import-transcripts.mjs "#!/usr/bin/env node"
 
-# 2. hooks.json. Each TimeTrack handler (a hook whose command runs
-# timetrack/track.sh) is replaced where it is, in its group and position:
-# Codex remembers which hooks you trusted by their position. Events without
-# one get a new group at the end; extra copies are removed. Nothing else
-# moves or changes, and an unchanged file isn't written. A symlinked file is
+# 2. hooks.json. Every TimeTrack handler (a hook whose command runs
+# timetrack/track.sh) of the events below is updated where it is, in its
+# group and position: Codex remembers which hooks you trusted by their
+# position, so nothing is ever removed or moved. Events without one get a
+# new group at the end. Nothing else changes, and an unchanged file isn't
+# written. A symlinked file is
 # edited where it points, keeping its permissions. A file that isn't hooks
 # JSON is left alone (exit 2). The first time an existing file is changed,
 # the original is kept as hooks.json.before-timetrack.
@@ -119,29 +126,19 @@ const ours = {
 const isOurs = (h) => isObject(h) && typeof h.command === "string" && h.command.includes("timetrack/track.sh");
 const hooks = config.hooks || {};
 for (const event of Object.keys(hooks)) if (!Array.isArray(hooks[event])) refuse(`has hooks.${event} that isn't a list`);
-for (const event of new Set([...Object.keys(hooks), ...Object.keys(ours)])) {
+for (const event of Object.keys(ours)) {
   const groups = hooks[event] || [];
-  const want = Object.prototype.hasOwnProperty.call(ours, event) ? ours[event] : null;
   let placed = false;
-  const out = [];
   for (const group of groups) {
-    if (!isObject(group) || !Array.isArray(group.hooks) || !group.hooks.some(isOurs)) {
-      out.push(group);
-      continue;
-    }
-    const kept = [];
-    for (const h of group.hooks) {
-      if (!isOurs(h)) kept.push(h);
-      else if (want && !placed) {
-        kept.push(want);
-        placed = true;
-      }
-    }
-    if (kept.length > 0) out.push({ ...group, hooks: kept });
+    if (!isObject(group) || !Array.isArray(group.hooks) || !group.hooks.some(isOurs)) continue;
+    group.hooks = group.hooks.map((h) => {
+      if (!isOurs(h)) return h;
+      placed = true;
+      return ours[event];
+    });
   }
-  if (want && !placed) out.push({ hooks: [want] });
-  if (out.length > 0 || groups.length === 0) hooks[event] = out;
-  else delete hooks[event];
+  if (!placed) groups.push({ hooks: [ours[event]] });
+  hooks[event] = groups;
 }
 config.hooks = hooks;
 const after = JSON.stringify(config, null, 2) + "\n";
@@ -203,30 +200,17 @@ hooks = config.get("hooks") or {}
 for event in hooks:
     if not isinstance(hooks[event], list):
         refuse(f"has hooks.{event} that isn't a list")
-for event in list(dict.fromkeys([*hooks, *ours])):
+for event, want in ours.items():
     groups = hooks.get(event, [])
-    want = ours.get(event)
     placed = False
-    out = []
     for group in groups:
         if not isinstance(group, dict) or not isinstance(group.get("hooks"), list) or not any(is_ours(h) for h in group["hooks"]):
-            out.append(group)
             continue
-        kept = []
-        for h in group["hooks"]:
-            if not is_ours(h):
-                kept.append(h)
-            elif want is not None and not placed:
-                kept.append(want)
-                placed = True
-        if kept:
-            out.append({**group, "hooks": kept})
-    if want is not None and not placed:
-        out.append({"hooks": [want]})
-    if out or not groups:
-        hooks[event] = out
-    else:
-        del hooks[event]
+        group["hooks"] = [want if is_ours(h) else h for h in group["hooks"]]
+        placed = True
+    if not placed:
+        groups.append({"hooks": [want]})
+    hooks[event] = groups
 config["hooks"] = hooks
 after = json.dumps(config, indent=2, ensure_ascii=False) + "\n"
 if before == after:
@@ -268,27 +252,29 @@ chmod 755 "$DEST/track.sh.download"
 mv "$DEST/track.sh.download" "$DEST/track.sh"
 mv "$DEST/import-transcripts.mjs.download" "$DEST/import-transcripts.mjs"
 
-# 3. Codex passes your environment to the shells it runs commands in, so the
-# model could read the key (e.g. by running `env`). Excluding it there keeps
-# it for the hooks and the MCP server only. A config.toml that already sets
+# 3. Codex passes your environment to the commands it runs, so the key would
+# show up in `env` and anything those commands log or pass on. Excluding it
+# there keeps it for the hooks and the MCP server only. A config.toml that already sets
 # a shell_environment_policy is left alone, with a note: only a TOML parser
 # could edit it safely.
 CONFIG="$CODEX_DIR/config.toml"
-if [ -f "$CONFIG" ] && grep -q 'shell_environment_policy' "$CONFIG"; then
-  if grep -E 'exclude' "$CONFIG" | grep -q 'TIMETRACK_API_KEY'; then
+# Only an active top-level policy counts: not a comment, not a profile's.
+if [ -f "$CONFIG" ] && grep -Eq '^[[:space:]]*(\[[[:space:]]*shell_environment_policy[[:space:]]*[].]|shell_environment_policy[[:space:]]*[.=])' "$CONFIG"; then
+  if grep -E '^[[:space:]]*(shell_environment_policy[[:space:]]*\.[[:space:]]*)?exclude[[:space:]]*=' "$CONFIG" | grep -q 'TIMETRACK_API_KEY'; then
     POLICY_NOTE=""
   else
     POLICY_NOTE="
 Your config.toml sets a shell_environment_policy, so it was left as it is.
-Add \"TIMETRACK_API_KEY\" to its exclude list, so commands Codex runs can't
-read your key."
+Add \"TIMETRACK_API_KEY\" to its exclude list, to keep your key out of the
+environment of the commands Codex runs."
   fi
 else
   # Starts on a line of its own even if the file doesn't end with a newline.
   if [ -s "$CONFIG" ] && [ -n "$(tail -c 1 "$CONFIG")" ]; then echo >>"$CONFIG"; fi
   cat >>"$CONFIG" <<'EOF'
 
-# Added by TimeTrack: commands Codex runs can't read your TimeTrack key.
+# Added by TimeTrack: keeps your TimeTrack key out of the environment of the
+# commands Codex runs.
 [shell_environment_policy]
 exclude = ["TIMETRACK_API_KEY"]
 EOF
@@ -309,16 +295,47 @@ else
   MCP_NOTE="codex isn't on your PATH; to add the MCP server, run: $MCP_CMD"
 fi
 
-URL_LINE=""
-[ "$API" = "https://api.track.alfredo.re" ] || URL_LINE="
-       export TIMETRACK_API_URL=$API"
-cat <<EOF
-TimeTrack hooks installed in $HOOKS.
-$MCP_NOTE$POLICY_NOTE
+# 5. Past sessions, now if the key is set (needs Node 18+). The lock and the
+# marker are the hook's, so the two never import at once or twice.
+IMPORT_NOTE="Your last 30 days of Codex sessions are imported on the first session after that."
+if [ "${TIMETRACK_IMPORT_HISTORY:-true}" != "true" ]; then
+  IMPORT_NOTE=""
+elif ! node -e 'process.exit(typeof fetch === "function" ? 0 : 1)' >/dev/null 2>&1; then
+  IMPORT_NOTE="Past sessions aren't imported: that needs Node 18 or newer."
+elif [ -n "${TIMETRACK_API_KEY:-}" ]; then
+  mkdir -p "$DEST/data"
+  if [ -f "$DEST/data/history-imported" ]; then
+    IMPORT_NOTE=""
+  elif mkdir "$DEST/data/import.lock" 2>/dev/null; then
+    echo "Importing your last 30 days of Codex sessions..."
+    if TIMETRACK_API_URL="$API" node "$DEST/import-transcripts.mjs" --agent codex --days 30 --mark "$DEST/data/history-imported"; then
+      IMPORT_NOTE=""
+    else
+      IMPORT_NOTE="The import didn't finish; it runs again on your first Codex session."
+    fi
+    rmdir "$DEST/data/import.lock" 2>/dev/null || true
+  fi
+fi
 
-Two more steps:
+if [ -n "${TIMETRACK_API_KEY:-}" ]; then
+  STEPS="One more step: start codex and run /hooks to trust the TimeTrack hooks.
+Codex skips new hooks until you do.${IMPORT_NOTE:+
+$IMPORT_NOTE}"
+else
+  URL_LINE=""
+  [ "$API" = "https://api.track.alfredo.re" ] || URL_LINE="
+       export TIMETRACK_API_URL=$API"
+  STEPS="Two more steps:
   1. Put your API key (TimeTrack → Integrations) in your shell profile, e.g. ~/.zshrc:
        export TIMETRACK_API_KEY=tt_...$URL_LINE
   2. Open a new terminal, start codex and run /hooks: trust the TimeTrack
      hooks. Codex skips new hooks until you do.
+$IMPORT_NOTE"
+fi
+
+cat <<EOF
+TimeTrack hooks installed in $HOOKS.
+$MCP_NOTE$POLICY_NOTE
+
+$STEPS
 EOF
