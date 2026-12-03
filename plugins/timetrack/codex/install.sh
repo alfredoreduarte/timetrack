@@ -34,6 +34,10 @@ fail() {
 CODEX_DIR="${CODEX_HOME:-$HOME/.codex}"
 mkdir -p "$CODEX_DIR" && CODEX_DIR=$(cd "$CODEX_DIR" && pwd -P) || fail "can't use $CODEX_DIR."
 export CODEX_HOME="$CODEX_DIR"
+# Everything below runs from /, not the folder this was started in: a
+# version manager (asdf, mise) picks node, python3 or codex from the nearest
+# .tool-versions, which a repo could point at a program of its own.
+cd / || fail "can't change to /."
 DEST="$CODEX_DIR/timetrack"
 HOOKS="$CODEX_DIR/hooks.json"
 SOURCE="${TIMETRACK_SOURCE:-https://raw.githubusercontent.com/alfredoreduarte/timetrack/main/plugins/timetrack}"
@@ -51,9 +55,10 @@ python3 -I -c 0 >/dev/null 2>&1 && PYTHON_OK=1
 HAS_CODEX=""
 CODEX_OK=""
 command -v codex >/dev/null 2>&1 && HAS_CODEX=1
-# On PATH isn't enough (a version manager's shim can fail); every codex
-# command runs from /, away from any project's config.
-[ -n "$HAS_CODEX" ] && (cd / && codex --version >/dev/null 2>&1) && CODEX_OK=1
+# On PATH isn't enough (a version manager's shim can fail, or codex can't
+# read its config.toml): codex counts as working if it can list its MCP
+# servers. Every codex command runs from /, away from any project's config.
+[ -n "$HAS_CODEX" ] && (cd / && codex mcp list >/dev/null 2>&1) && CODEX_OK=1
 
 # An existing timetrack MCP server's URL (its JSON goes through stdin, never
 # a command line; anything but a URL, like a broken parser's output, counts
@@ -346,7 +351,7 @@ If there's none, add it with: $MCP_CMD"
 if [ -z "$HAS_CODEX" ]; then
   MCP_NOTE="codex isn't on your PATH, so the MCP server wasn't set up; $MCP_CHECK"
 elif [ -z "$CODEX_OK" ]; then
-  MCP_NOTE="codex didn't run, so the MCP server wasn't set up; once it does, rerun this or $MCP_CHECK"
+  MCP_NOTE="codex didn't run (or couldn't read its config.toml), so the MCP server wasn't set up; once it does, rerun this or $MCP_CHECK"
 else
   if [ -n "$EXISTING_MCP" ] && [ "$EXISTING_MCP" != "$API/mcp" ]; then
     MCP_NOTE="Your timetrack MCP server points at $EXISTING_MCP, not $API/mcp, which the hooks use.
@@ -359,7 +364,7 @@ It was left as it is; to point it here (its other settings would go):
   elif (cd / && codex mcp add timetrack --url "$API/mcp" --bearer-token-env-var TIMETRACK_API_KEY >/dev/null 2>&1); then
     MCP_NOTE="Added the timetrack MCP server."
   else
-    MCP_NOTE="Couldn't add the MCP server; run: $MCP_CMD"
+    MCP_NOTE="Couldn't add the MCP server; $MCP_CHECK"
   fi
 fi
 
@@ -385,6 +390,11 @@ elif [ -f "$DEST/data/history-imported" ]; then
   :
 elif ! node -e 'process.exit(typeof fetch === "function" ? 0 : 1)' >/dev/null 2>&1; then
   IMPORT_NOTE="Past sessions aren't imported: that needs Node 18 or newer."
+elif [ -n "$API_DEFAULT" ] && [ -z "$CODEX_OK" ]; then
+  # Which API isn't settled (codex couldn't say whether a timetrack MCP
+  # server points at a self-hosted one), so 30 days of sessions don't go to
+  # the hosted one on a guess.
+  IMPORT_NOTE="Past sessions weren't imported yet: rerun this once codex runs, or with TIMETRACK_API_URL set."
 elif [ -n "${TIMETRACK_API_KEY:-}" ]; then
   mkdir -p "$DEST/data"
   # Its own marker, not the hook's: the first session after you trust the
@@ -418,6 +428,11 @@ else
   2. Open a new terminal, start codex and run /hooks: trust the TimeTrack
      hooks. Codex skips new hooks until you do.
 $IMPORT_NOTE"
+fi
+
+if [ -n "$API_DEFAULT" ] && [ -z "$CODEX_OK" ]; then
+  API_NOTE="$API_NOTE
+Until you set TIMETRACK_API_URL or rerun this with codex working, the hooks use $API."
 fi
 
 cat <<EOF
