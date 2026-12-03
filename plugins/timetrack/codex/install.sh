@@ -476,11 +476,18 @@ fi
 IMPORT_OFF=""
 case "${TIMETRACK_IMPORT_HISTORY:-true}" in [Ff][Aa][Ll][Ss][Ee] | 0 | [Nn][Oo] | [Oo][Ff][Ff]) IMPORT_OFF=1 ;; esac
 if [ -n "$IMPORT_OFF" ]; then
-  # Saved where the hook and later runs look, so neither imports.
-  : >"$DEST/data/history-imported"
-  IMPORT_NOTE="Past sessions aren't imported (TIMETRACK_IMPORT_HISTORY=$TIMETRACK_IMPORT_HISTORY). To import them later
+  if [ -f "$DEST/data/history-imported" ] || [ -f "$DEST/data/installed-import" ]; then
+    # Already imported (or already off): nothing to say. The hook's marker
+    # is left as it is, or added, so it doesn't import again.
+    [ -f "$DEST/data/history-imported" ] || : >"$DEST/data/history-imported"
+    IMPORT_NOTE=""
+  else
+    # Saved where the hook and later runs look, so neither imports.
+    : >"$DEST/data/history-imported"
+    IMPORT_NOTE="Past sessions aren't imported (TIMETRACK_IMPORT_HISTORY=$TIMETRACK_IMPORT_HISTORY). To import them later
 (add --dry-run to preview):
   $IMPORT_CMD"
+  fi
 elif [ -f "$DEST/data/history-imported" ]; then
   :
 elif ! node -e 'process.exit(typeof fetch === "function" ? 0 : 1)' >/dev/null 2>&1; then
