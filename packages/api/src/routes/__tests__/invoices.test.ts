@@ -1,7 +1,7 @@
 import jwt from "jsonwebtoken";
 import { prisma } from "../../utils/database";
 import { api, resetDb, createUser, createApiKey, createProject, disconnect } from "../../test/helpers";
-import { addDays, defaultInvoiceNumber, invoiceLines } from "../../services/invoices";
+import { addDays, defaultInvoiceNumber, invoiceLines, periodEndLabel, periodStartLabel } from "../../services/invoices";
 import { cleanBlock } from "../../services/text";
 
 beforeEach(resetDb);
@@ -49,6 +49,18 @@ async function seed() {
 const issue = (auth: Record<string, string>, body: Record<string, unknown>) => api().post("/invoices").set(auth).send(body);
 const auth = (user: { id: string; email: string }) => ({
   Authorization: `Bearer ${jwt.sign({ userId: user.id, email: user.email }, process.env.JWT_SECRET as string, { expiresIn: "1h" })}`,
+});
+
+describe("period labels", () => {
+  it("say a whole day by its date, even where the day starts at 01:00 (daylight saving at midnight)", () => {
+    // Santiago, 2026-09-06: clocks jump from 00:00 to 01:00, so that day starts at 04:00Z.
+    const sep6 = new Date("2026-09-06T04:00:00Z");
+    expect(periodEndLabel(sep6, "America/Santiago")).toBe("2026-09-05");
+    expect(periodStartLabel(sep6, "America/Santiago")).toBe("2026-09-06");
+    expect(periodEndLabel(new Date("2026-03-08T00:00:00Z"), "UTC")).toBe("2026-03-07");
+    expect(periodEndLabel(new Date("2026-03-08T15:30:00Z"), "UTC")).toBe("2026-03-08 15:30");
+    expect(periodStartLabel(new Date("2026-03-08T15:30:00Z"), "UTC")).toBe("2026-03-08 15:30");
+  });
 });
 
 describe("invoiceLines", () => {

@@ -18,12 +18,13 @@ export const periodLabel = (inv: { periodStart: string; periodEnd: string; timez
   const tz = inv.timezone;
   const date = (d: Date) => d.toLocaleDateString(undefined, { timeZone: tz, year: "numeric", month: "short", day: "numeric" });
   const time = (d: Date) => d.toLocaleTimeString(undefined, { timeZone: tz, hour: "2-digit", minute: "2-digit" });
-  const isMidnight = (d: Date) =>
-    new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d) === "00:00";
+  // The first instant of its local day (not "reads 00:00": where daylight
+  // saving starts at midnight, that day starts at 01:00).
+  const startsDay = (d: Date) => date(new Date(d.getTime() - 1)) !== date(d);
   const start = new Date(inv.periodStart);
   const end = new Date(inv.periodEnd);
-  const a = isMidnight(start) ? date(start) : `${date(start)}, ${time(start)}`;
-  const b = isMidnight(end) ? date(new Date(end.getTime() - 1)) : `${date(end)}, ${time(end)}`;
+  const a = startsDay(start) ? date(start) : `${date(start)}, ${time(start)}`;
+  const b = startsDay(end) ? date(new Date(end.getTime() - 1)) : `${date(end)}, ${time(end)}`;
   return a === b ? a : `${a} – ${b}`;
 };
 

@@ -6,7 +6,7 @@ import { http, HttpResponse } from "msw";
 import { reducers } from "../../store/reducers";
 import { renderWithProviders } from "../../test/utils";
 import { server, apiPath } from "../../test/mocks/server";
-import Invoice from "../Invoice";
+import Invoice, { calendarDate, periodLabel } from "../Invoice";
 import Invoices from "../Invoices";
 import CreateInvoiceDialog from "../../components/CreateInvoiceDialog";
 
@@ -55,6 +55,18 @@ beforeEach(() => {
     http.get(apiPath("/invoices/inv1"), () => HttpResponse.json({ invoice })),
     http.get(apiPath("/invoices"), () => HttpResponse.json({ invoices: [invoice] }))
   );
+});
+
+describe("periodLabel", () => {
+  it("shows a whole day by its date, even where the day starts at 01:00 (daylight saving at midnight)", () => {
+    // Santiago: the week from Aug 30 through Sep 5, ending when Sep 6 starts (01:00 local, after the jump).
+    expect(periodLabel({ periodStart: "2026-08-30T04:00:00Z", periodEnd: "2026-09-06T04:00:00Z", timezone: "America/Santiago" })).toBe(
+      `${calendarDate("2026-08-30")} – ${calendarDate("2026-09-05")}`
+    );
+    expect(periodLabel({ periodStart: "2026-03-01T00:00:00Z", periodEnd: "2026-03-08T15:30:00Z", timezone: "UTC" })).toMatch(
+      new RegExp(`^${calendarDate("2026-03-01")} – ${calendarDate("2026-03-08")}, `)
+    );
+  });
 });
 
 describe("Invoice", () => {
