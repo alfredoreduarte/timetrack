@@ -34,6 +34,14 @@ function cached(cache: Map<string, Intl.DateTimeFormat>, tz: string, make: () =>
 }
 
 const dateKeyFormatters = new Map<string, Intl.DateTimeFormat>();
+const hourMinuteFormatters = new Map<string, Intl.DateTimeFormat>();
+
+/** HH:MM (24-hour) of the instant in `tz`. */
+export function localHourMinute(d: Date, tz: string): string {
+  return cached(hourMinuteFormatters, tz, () =>
+    new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+  ).format(d);
+}
 const partsFormatters = new Map<string, Intl.DateTimeFormat>();
 
 /** YYYY-MM-DD of the instant in `tz`. */
