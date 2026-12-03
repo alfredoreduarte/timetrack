@@ -20,7 +20,7 @@ type Session = {
 const SESSIONS: Session[] = [
   { repo: "acme/web", branch: "feature/checkout", agent: "Claude Code", seconds: 4363, running: true, note: "running" },
   { repo: "acme/api", branch: "fix/rate-limit", agent: "Codex", seconds: 2829, running: true, note: "running" },
-  { repo: "acme/web", branch: "chore/deps", agent: "Claude Code", seconds: 1915, running: false, note: "paused at its last prompt" },
+  { repo: "acme/web", branch: "chore/deps", agent: "Claude Code", seconds: 1915, running: false, note: "paused at last activity" },
 ];
 /** Wall-clock time covered by at least one of them: what's billed. */
 const BILLED_SECONDS = 5050;
@@ -47,7 +47,7 @@ const HeroDemo: React.FC = () => {
   return (
     <figure
       role="img"
-      aria-label="Example: three agent sessions for one client, two running at once and one paused at its last prompt. Agent time grows twice as fast as billed time, because overlapping time is billed once."
+      aria-label="Example: three agent sessions for one client, two running at once and one paused at its last activity. Agent time grows twice as fast as billed time, because overlapping time is billed once."
       className="w-full max-w-xl rounded-lg border border-neon-purple/50 bg-black/60 shadow-neon font-mono text-sm backdrop-blur-sm"
     >
       <div className="flex items-center justify-between gap-4 border-b border-neon-purple/30 px-4 py-2 text-xs text-gray-400">
@@ -63,14 +63,14 @@ const HeroDemo: React.FC = () => {
           <li key={`${s.repo}:${s.branch}`} className="flex items-center justify-between gap-4 px-4 py-3">
             <div className="min-w-0">
               <p className="truncate text-gray-100">
-                {s.repo} <span className="text-gray-500">· {s.branch}</span>
+                {s.repo} <span className="text-gray-400">· {s.branch}</span>
               </p>
-              <p className="mt-0.5 truncate text-xs">
-                <span className="text-neon-purple">{s.agent}</span>{" "}
+              <p className="mt-0.5 text-xs">
+                <span className="text-purple-400">{s.agent}</span>{" "}
                 <span className={s.running ? "text-neon-green" : "text-amber-300"}>· {s.note}</span>
               </p>
             </div>
-            <span className={`shrink-0 tabular-nums text-base ${s.running ? "text-gray-100" : "text-gray-500"}`}>
+            <span className={`shrink-0 tabular-nums text-base ${s.running ? "text-gray-100" : "text-gray-400"}`}>
               {clock(s.seconds + (s.running ? elapsed : 0))}
             </span>
           </li>
@@ -91,7 +91,7 @@ const HeroDemo: React.FC = () => {
           <dd className="mt-1 tabular-nums text-base text-gray-100">{money((billedSeconds / 3600) * RATE)}</dd>
         </div>
       </dl>
-      <p className="px-4 pb-3 text-xs text-gray-500">Overlapping time is billed once, and the timesheet says so.</p>
+      <p className="px-4 pb-3 text-xs text-gray-400">Overlapping time is billed once, and the timesheet says so.</p>
     </figure>
   );
 };

@@ -20,7 +20,7 @@ export const appUrl = (import.meta.env.VITE_APP_URL || "").replace(/\/$/, "");
 
 const Hero: React.FC = () => {
   return (
-    <header className="min-h-screen grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(0,30rem)] items-center gap-12 xl:gap-16 px-6 md:px-16 py-16 relative overflow-hidden">
+    <header className="min-h-screen grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(0,30rem)] items-center gap-12 xl:gap-16 px-6 md:px-16 py-16 relative overflow-hidden">
       <div className="flex flex-col min-w-0">
         <img
           src="/trackricon.png"
