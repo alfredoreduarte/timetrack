@@ -1,7 +1,7 @@
 ---
 steps:
   - title: "Install in one command"
-    description: "Claude Code: install the plugin and paste your API key when it asks — it's kept in your keychain, and your last 30 days of sessions are imported right away. Codex: one script adds the same hooks."
+    description: "Claude Code: install the plugin and paste your API key when it asks — it's kept in your keychain, and your last 30 days of sessions are imported right away. Codex: one script adds the same hooks and imports your last 30 days too."
   - title: "Work the way you already do"
     description: "Run three agents in three terminals. Each session is its own timer, assigned to the right client by its git repo. Go to lunch: they pause at the last prompt, not when you get back."
   - title: "Send the invoice"

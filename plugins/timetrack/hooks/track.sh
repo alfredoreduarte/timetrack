@@ -140,20 +140,27 @@ post() {
 if [ "$EVENT" = "SessionStart" ]; then
   # Heartbeat stamps and repo caches of sessions that never sent SessionEnd.
   [ -n "$DATA" ] && find "$DATA" -maxdepth 1 \( -name 'hb-*' -o -name 'repo-*' \) -type f -mtime +2 -exec rm -f {} \; 2>/dev/null
-  # First session after install: import the last 30 days of past sessions
-  # in the background (opt out with the plugin's "Import past sessions").
-  # The importer writes history-imported only after a complete import, so a
-  # failed run is retried next session; the lock keeps parallel sessions
-  # from importing twice (a lock older than an hour is from a dead run).
-  # It reads Claude Code's transcripts, so only Claude Code sessions run it.
-  if [ "$AGENT" = claude_code ] && [ -n "$DATA" ] && [ "${CLAUDE_PLUGIN_OPTION_IMPORT_HISTORY:-true}" = "true" ] \
+  # First session after install: import the agent's last 30 days of past
+  # sessions in the background. Opt out with the plugin's "Import past
+  # sessions" (Claude Code) or TIMETRACK_IMPORT_HISTORY=false (Codex, whose
+  # installer puts the importer next to this script). The importer writes
+  # history-imported only after a complete import, so a failed run is
+  # retried next session; the lock keeps parallel sessions from importing
+  # twice (a lock older than an hour is from a dead run).
+  if [ "$AGENT" = codex ]; then
+    SCRIPT="$(dirname "$0")/import-transcripts.mjs"
+    IMPORT="${TIMETRACK_IMPORT_HISTORY:-true}"
+  else
+    SCRIPT="$(dirname "$0")/../scripts/import-transcripts.mjs"
+    IMPORT="${CLAUDE_PLUGIN_OPTION_IMPORT_HISTORY:-true}"
+  fi
+  if [ -n "$DATA" ] && [ "$IMPORT" = "true" ] && [ -f "$SCRIPT" ] \
     && [ ! -f "$DATA/history-imported" ] && command -v node >/dev/null 2>&1; then
     mkdir -p "$DATA"
     find "$DATA" -maxdepth 1 -name import.lock -type d -mmin +60 -exec rmdir {} \; 2>/dev/null
     if mkdir "$DATA/import.lock" 2>/dev/null; then
-      SCRIPT="$(dirname "$0")/../scripts/import-transcripts.mjs"
       TIMETRACK_API_URL="$API" TIMETRACK_API_KEY="$KEY" nohup sh -c \
-        'node "$1" --days 30 --mark "$2/history-imported"; rmdir "$2/import.lock"' sh "$SCRIPT" "$DATA" \
+        'node "$1" --agent "$3" --days 30 --mark "$2/history-imported"; rmdir "$2/import.lock"' sh "$SCRIPT" "$DATA" "$AGENT" \
         </dev/null >"$DATA/import.log" 2>&1 &
     fi
   fi

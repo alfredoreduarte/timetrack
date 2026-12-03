@@ -1,14 +1,16 @@
 #!/usr/bin/env node
-// Import past Claude Code sessions into TimeTrack as billable agent time.
+// Import past Claude Code or Codex sessions into TimeTrack as billable
+// agent time.
 //
-// Reads $CLAUDE_CONFIG_DIR/projects/**/*.jsonl (default ~/.claude) locally
-// and sends ONLY, per session: its id, working directory, git branch/remote
-// (credentials stripped), activity timestamps (compressed into spans) and
-// token counts per model. Never sends prompts, messages, tool calls or file
-// contents.
+// Reads, locally, Claude Code's $CLAUDE_CONFIG_DIR/projects/**/*.jsonl
+// (default ~/.claude) or, with --agent codex, Codex's rollouts in
+// $CODEX_HOME/sessions and archived_sessions (default ~/.codex). Sends ONLY,
+// per session: its id, working directory, git branch/remote (credentials
+// stripped), activity timestamps (compressed into spans) and token counts
+// per model. Never sends prompts, messages, tool calls or file contents.
 //
 //   TIMETRACK_API_URL=https://api.track.alfredo.re TIMETRACK_API_KEY=tt_... \
-//     node import-transcripts.mjs [--days 30] [--dry-run] [--include-tracked]
+//     node import-transcripts.mjs [--agent claude_code|codex] [--days 30] [--dry-run] [--include-tracked]
 //
 // By default it imports only activity after the last AI work already tracked
 // in TimeTrack some other way (e.g. an older MCP setup), so that time isn't
@@ -37,8 +39,22 @@ const KEY = process.env.TIMETRACK_API_KEY;
 const DAYS = Number(opt("days", "30"));
 const DRY_RUN = flag("dry-run");
 const INCLUDE_TRACKED = flag("include-tracked");
-// Claude Code keeps history under $CLAUDE_CONFIG_DIR when it's set (one per account).
-const ROOT = opt("dir", join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects"));
+const AGENT = opt("agent", "claude_code");
+const AGENT_NAMES = { claude_code: "Claude Code", codex: "Codex" };
+if (!Object.prototype.hasOwnProperty.call(AGENT_NAMES, AGENT)) {
+  console.error("--agent must be claude_code or codex.");
+  process.exit(1);
+}
+const NAME = AGENT_NAMES[AGENT];
+// Claude Code keeps history under $CLAUDE_CONFIG_DIR when it's set (one per
+// account); Codex under $CODEX_HOME, in a folder per day, archived
+// conversations apart.
+const CODEX_HOME = process.env.CODEX_HOME || join(homedir(), ".codex");
+const ROOTS = opt("dir")
+  ? [opt("dir")]
+  : AGENT === "codex"
+    ? [join(CODEX_HOME, "sessions"), join(CODEX_HOME, "archived_sessions")]
+    : [join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects")];
 const SPAN_GAP_MS = 60_000; // compress activity closer than this into one span
 const MAX_SPAN_MS = 12 * 3600_000; // the server rejects spans over 24 h
 const MAX_SPANS = 10_000; // the server's per-session limit
@@ -73,7 +89,7 @@ if (!API) {
   console.error("Set TIMETRACK_API_URL to your TimeTrack API, e.g. https://api.track.alfredo.re");
   process.exit(1);
 }
-if (!existsSync(ROOT)) done(`No Claude Code transcripts found at ${ROOT}`);
+if (!ROOTS.some((root) => existsSync(root))) done(`No ${NAME} sessions found at ${ROOTS.join(" or ")}`);
 
 const since = Date.now() - DAYS * 86400_000;
 
@@ -106,6 +122,16 @@ const count = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
 
 const ACTIVITY_TYPES = new Set(["user", "assistant"]);
 const sessions = new Map();
+const sessionFor = (id) => {
+  let s = sessions.get(id);
+  if (!s) {
+    s = { times: [], cwd: null, gitBranch: null, gitRemote: null, usage: {}, seen: new Set() };
+    sessions.set(id, s);
+  }
+  return s;
+};
+// https://user:TOKEN@host/... clones: the credentials never leave the machine.
+const stripCredentials = (remote) => remote.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, "$1");
 
 /** Adds a transcript's activity to `sessions` (only for `only`'s ids when given). */
 async function readTranscript(file, only) {
@@ -129,11 +155,7 @@ async function readTranscript(file, only) {
       if (only && !only.has(o.sessionId)) continue;
       const t = Date.parse(o.timestamp);
       if (!t) continue;
-      let s = sessions.get(o.sessionId);
-      if (!s) {
-        s = { times: [], cwd: null, gitBranch: null, usage: {}, seen: new Set() };
-        sessions.set(o.sessionId, s);
-      }
+      const s = sessionFor(o.sessionId);
       s.times.push(t);
       // By time, not read order (older files are read last): the session's
       // starting folder and its most recent branch.
@@ -157,16 +179,96 @@ async function readTranscript(file, only) {
   }
 }
 
+const CODEX_TOKEN_FIELDS = ["input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens"];
+
+/**
+ * Adds a Codex rollout's activity to `sessions` (only for `only`'s ids when
+ * given). A rollout is one thread; it starts with a session_meta line whose
+ * session_id is the session's (a subagent's thread carries its parent's, as
+ * Codex's hooks do), so subagents count toward the session that started
+ * them. Every line is written when it happens, so each timestamp is
+ * activity. Token totals are cumulative per thread: each token_count adds
+ * what grew since the previous one, for the model of the current turn.
+ */
+async function readCodexRollout(file, only) {
+  let lines;
+  try {
+    lines = createInterface({ input: createReadStream(file, "utf8"), crlfDelay: Infinity });
+  } catch {
+    return;
+  }
+  let s = null;
+  let model = null;
+  let previous = null;
+  try {
+    for await (const line of lines) {
+      if (!line) continue;
+      let o;
+      try {
+        o = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      const p = o && typeof o.payload === "object" && o.payload !== null ? o.payload : {};
+      if (!s) {
+        // Not a rollout this version of Codex writes: skip the file.
+        if (o.type !== "session_meta") return;
+        const id = typeof p.session_id === "string" && p.session_id ? p.session_id : p.id;
+        if (typeof id !== "string" || !id || (only && !only.has(id))) return;
+        s = sessionFor(id);
+      }
+      const t = Date.parse(o.timestamp);
+      if (!t) continue;
+      s.times.push(t);
+      if (o.type === "session_meta") {
+        const git = typeof p.git === "object" && p.git !== null ? p.git : {};
+        // The folder the session started in; its most recent branch and remote.
+        if (typeof p.cwd === "string" && p.cwd && t < (s.cwdAt ?? Infinity)) [s.cwd, s.cwdAt] = [p.cwd, t];
+        if (typeof git.branch === "string" && git.branch && t >= (s.branchAt ?? -Infinity)) [s.gitBranch, s.branchAt] = [git.branch, t];
+        if (typeof git.repository_url === "string" && git.repository_url && t >= (s.remoteAt ?? -Infinity)) {
+          [s.gitRemote, s.remoteAt] = [stripCredentials(git.repository_url), t];
+        }
+      } else if (o.type === "turn_context" && typeof p.model === "string" && p.model) {
+        model = p.model;
+      } else if (o.type === "event_msg" && p.type === "token_count") {
+        const total = p.info && typeof p.info.total_token_usage === "object" ? p.info.total_token_usage : null;
+        if (!total) continue;
+        // A total that went down started over (a new thread history): count it whole.
+        const base = previous && CODEX_TOKEN_FIELDS.every((f) => count(total[f]) >= count(previous[f])) ? previous : null;
+        const grew = (f) => count(total[f]) - (base ? count(base[f]) : 0);
+        previous = total;
+        if (!model) continue;
+        const u = (s.usage[model.slice(0, 100)] ||= { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+        // OpenAI counts cached input inside input_tokens.
+        u.inputTokens += Math.max(0, grew("input_tokens") - grew("cached_input_tokens"));
+        u.cacheReadTokens += grew("cached_input_tokens");
+        u.cacheWriteTokens += grew("cache_write_input_tokens");
+        u.outputTokens += grew("output_tokens");
+      }
+    }
+  } catch {
+    // unreadable file: skip it
+  }
+}
+
+const read = AGENT === "codex" ? readCodexRollout : readTranscript;
+
 // The window picks sessions, never files: a session is selected when it has
 // activity in the window, and is then sent with ALL of its activity —
 // including older files that belong to it, such as subagent transcripts in
-// <project>/<sessionId>/subagents/. A re-import with a shorter window must
-// never send less of a session than an earlier import stored.
-const files = [...walk(ROOT)];
-for (const f of files) if (f.mtimeMs >= since) await readTranscript(f.path);
+// <project>/<sessionId>/subagents/ (Claude Code) or subagent threads
+// (Codex). A re-import with a shorter window must never send less of a
+// session than an earlier import stored.
+const files = ROOTS.flatMap((root) => [...walk(root)]);
+for (const f of files) if (f.mtimeMs >= since) await read(f.path);
 const selected = new Set([...sessions].filter(([, s]) => s.times.some((t) => t >= since)).map(([id]) => id));
 for (const f of files) {
   if (f.mtimeMs >= since) continue;
+  if (AGENT === "codex") {
+    // Its first line says which session it belongs to.
+    if (selected.size > 0) await readCodexRollout(f.path, selected);
+    continue;
+  }
   const parts = f.path.split(/[\\/]/).map((part) => part.replace(/\.jsonl$/, ""));
   if (parts.some((part) => selected.has(part))) await readTranscript(f.path, selected);
 }
@@ -188,8 +290,7 @@ const remoteFor = (cwd) => {
   } catch {
     r = null;
   }
-  // https://user:TOKEN@host/... clones: the credentials never leave the machine.
-  if (r) r = r.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, "$1");
+  if (r) r = stripCredentials(r);
   if (r && r.length > 500) r = null;
   remotes.set(cwd, r);
   return r;
@@ -229,17 +330,18 @@ for (const [sessionKey, s] of sessions) {
   if (!s.times.some((t) => t >= since)) continue;
   payload.push({
     sessionKey,
-    agent: "claude_code",
+    agent: AGENT,
     // Clamped to what the server accepts, so one odd session can't fail a batch.
     cwd: s.cwd ? s.cwd.slice(0, 1000) : null,
     gitBranch: s.gitBranch ? s.gitBranch.slice(0, 255) : null,
-    gitRemote: remoteFor(s.cwd),
+    // Codex recorded the session's remote; Claude Code's is looked up now.
+    gitRemote: s.gitRemote && s.gitRemote.length <= 500 ? s.gitRemote : remoteFor(s.cwd),
     spans: fitSpans(s.times),
     usage: Object.keys(s.usage).length ? s.usage : undefined,
   });
 }
 
-if (payload.length === 0) done(`No Claude Code sessions in the last ${DAYS} days.`);
+if (payload.length === 0) done(`No ${NAME} sessions in the last ${DAYS} days.`);
 
 const hm = (sec) => {
   const minutes = Math.round(sec / 60);
@@ -319,7 +421,7 @@ for (const batch of batches) {
 
 const fresh = imported - updated;
 const counts = updated ? `${fresh} new and ${updated} earlier-imported` : `${imported}`;
-console.log(`${DRY_RUN ? "Would import" : "Imported"} ${counts} Claude Code sessions — ${hm(tracked)} of agent time (last ${DAYS} days)`);
+console.log(`${DRY_RUN ? "Would import" : "Imported"} ${counts} ${NAME} sessions — ${hm(tracked)} of agent time (last ${DAYS} days)`);
 for (const [name, sec] of [...byProject].sort((a, b) => b[1] - a[1])) console.log(`  ${hm(sec).padStart(8)}  ${name}`);
 const SKIP_LABELS = {
   skipped_live: "tracked live",

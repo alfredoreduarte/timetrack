@@ -156,7 +156,8 @@ const Integrations: React.FC = () => {
             />
             <p className="text-xs text-gray-500">
               It adds TimeTrack's hooks to <code>~/.codex/hooks.json</code> (your other hooks stay as they are) and the TimeTrack MCP
-              server. The hooks send only the session id, folder and git repo — never prompts or code.
+              server. The hooks send only the session id, folder and git repo — never prompts or code. Your last 30 days of Codex
+              sessions are imported on the first session.
             </p>
             <p className="text-sm text-gray-600">
               Then add your key to your shell profile (<code>~/.zshrc</code> or <code>~/.bashrc</code>) and open a new terminal:
@@ -211,10 +212,14 @@ const Integrations: React.FC = () => {
             <code>Authorization: Bearer {keyText}</code>.
           </p>
           <div className="space-y-2">
-            <p>Import past Claude Code sessions again (preview first):</p>
+            <p>Import past {name} sessions again (preview first):</p>
             <Snippet
               label="Import command"
-              code={`TIMETRACK_API_URL=${base} TIMETRACK_API_KEY=${keyText} \\\n  node ~/.claude/plugins/marketplaces/timetrack/plugins/timetrack/scripts/import-transcripts.mjs --dry-run`}
+              code={
+                agent === "codex"
+                  ? `TIMETRACK_API_URL=${base} TIMETRACK_API_KEY=${keyText} \\\n  node ~/.codex/timetrack/import-transcripts.mjs --agent codex --dry-run`
+                  : `TIMETRACK_API_URL=${base} TIMETRACK_API_KEY=${keyText} \\\n  node ~/.claude/plugins/marketplaces/timetrack/plugins/timetrack/scripts/import-transcripts.mjs --dry-run`
+              }
             />
           </div>
         </div>

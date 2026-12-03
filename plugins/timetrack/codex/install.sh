@@ -3,7 +3,9 @@
 #   curl -fsSL https://raw.githubusercontent.com/alfredoreduarte/timetrack/main/plugins/timetrack/codex/install.sh | sh
 #
 # 1. Puts the hook script (the same one the Claude Code plugin runs) in
-#    $CODEX_HOME/timetrack (~/.codex/timetrack).
+#    $CODEX_HOME/timetrack (~/.codex/timetrack), with the importer that
+#    brings in your last 30 days of Codex sessions on the first session
+#    (set TIMETRACK_IMPORT_HISTORY=false to skip that).
 # 2. Adds its entries to $CODEX_HOME/hooks.json, keeping every other hook
 #    there. Running this again replaces TimeTrack's entries, nothing else.
 # 3. Registers the TimeTrack MCP server with `codex mcp add`.
@@ -34,16 +36,23 @@ else
   fail "node or python3 is required to edit $HOOKS."
 fi
 
-# 1. The hook script, checked before it replaces a working one.
+# 1. The hook script and the history importer it runs on the first session,
+# each checked before it replaces a working one.
 mkdir -p "$DEST"
-TMP="$DEST/track.sh.download"
-curl -fsSL "$SOURCE/hooks/track.sh" -o "$TMP" || fail "couldn't download the hook script."
-if [ "$(head -n 1 "$TMP")" != "#!/bin/sh" ] || ! sh -n "$TMP" 2>/dev/null; then
-  rm -f "$TMP"
-  fail "the downloaded hook script doesn't look right; nothing was changed."
-fi
+fetch() { # <path under SOURCE> <file in DEST> <expected first line>
+  TMP="$DEST/$2.download"
+  curl -fsSL "$SOURCE/$1" -o "$TMP" || { rm -f "$TMP"; fail "couldn't download $2."; }
+  if [ "$(head -n 1 "$TMP")" != "$3" ]; then
+    rm -f "$TMP"
+    fail "the downloaded $2 doesn't look right; it was left as it was."
+  fi
+}
+fetch hooks/track.sh track.sh "#!/bin/sh"
+sh -n "$TMP" 2>/dev/null || { rm -f "$TMP"; fail "the downloaded track.sh doesn't look right; it was left as it was."; }
 chmod 755 "$TMP"
 mv "$TMP" "$DEST/track.sh"
+fetch scripts/import-transcripts.mjs import-transcripts.mjs "#!/usr/bin/env node"
+mv "$TMP" "$DEST/import-transcripts.mjs"
 
 # 2. hooks.json: drop earlier TimeTrack entries (any hook whose command runs
 # timetrack/track.sh), add the current ones, write it back atomically. A
