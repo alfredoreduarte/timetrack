@@ -164,9 +164,14 @@ const Integrations: React.FC = () => {
             />
             <p className="text-xs text-gray-500">
               It adds TimeTrack's hooks to <code>~/.codex/hooks.json</code> (your other hooks stay as they are) and the TimeTrack MCP
-              server, keeps your key out of the environment of the commands Codex runs (by default; see the README for profiles), and imports your last 30 days of Codex
-              sessions. The hooks send only the session id, folder and git repo — never prompts or code.
+              server, and imports your last 30 days of Codex sessions. The hooks send only the session id, folder and git repo — never
+              prompts or code.
             </p>
+            <p className="text-sm text-gray-600">
+              Recommended: keep your key out of the commands Codex runs. In <code>~/.codex/config.toml</code>, add it to{" "}
+              <code>shell_environment_policy</code>'s exclude list, or add:
+            </p>
+            <Snippet code={'[shell_environment_policy]\nexclude = ["TIMETRACK_API_KEY"]'} label="Codex config lines" />
           </li>
         )}
 

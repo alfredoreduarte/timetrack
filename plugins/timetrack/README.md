@@ -58,7 +58,8 @@ The OpenAI Codex CLI runs the same hook script.
    one in TimeTrack under **Integrations** — and open a new terminal:
    `export TIMETRACK_API_KEY=tt_...` The hook and the MCP server both read
    it from there; the script never writes it anywhere. (Self-hosting? Also
-   set `TIMETRACK_API_URL`; the script also saves it for the hooks.)
+   set `TIMETRACK_API_URL` when you run the script, which saves it for the
+   hooks and later runs.)
 2. Run:
 
    ```
@@ -83,20 +84,22 @@ hook, and TimeTrack's entries where they are: nothing in the file is removed
 or moved, so the hooks you trusted stay trusted. It needs `curl`, and `node`
 or `python3`.
 
-It also adds `TIMETRACK_API_KEY` to `shell_environment_policy.exclude` in
-`~/.codex/config.toml`, which keeps the key out of the environment of the
-commands Codex runs, so it doesn't show up in `env`, logs or anything those
-commands start; the hooks and the MCP server still get it. Exclude lists
-replace each other across Codex's config layers (a profile's or a project's
-`.codex/config.toml` replaces the one in `~/.codex/config.toml`, which
-replaces the system one in `/etc/codex/config.toml`). So if any config the
-script can see already mentions `shell_environment_policy`, or `config.toml`
-can't be written, it changes nothing and tells you to add `TIMETRACK_API_KEY`
-to the list that applies yourself (repeating the system list's entries if you
-start one in `~/.codex/config.toml`). It also warns when your shell exports
-the key for every shell it starts, which would undo the exclusion. Your shell
-profile is still a file an agent can read: if the key ever leaks, revoke it in
-TimeTrack and create a new one.
+Recommended: keep the key out of the commands Codex runs. Codex passes your
+environment to them, so the key would show up in `env`, logs and anything
+they start. In `~/.codex/config.toml`, add it to `shell_environment_policy`'s
+`exclude` list, or add the table if you have none:
+
+```toml
+[shell_environment_policy]
+exclude = ["TIMETRACK_API_KEY"]
+```
+
+The hooks and the MCP server still get it. The script prints this instead of
+editing your config, because exclude lists replace each other across Codex's
+config layers (a profile's or a project's `.codex/config.toml` replaces the
+one in `~/.codex/config.toml`, which replaces the system one), so where it
+belongs depends on your setup. Your shell profile is still a file an agent can
+read: if the key ever leaks, revoke it in TimeTrack and create a new one.
 
 Sessions then behave as described above: a timer per session, paused at the
 last activity, stopped when the session ends, matched to a project by repo.
