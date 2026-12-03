@@ -66,6 +66,7 @@ command -v codex >/dev/null 2>&1 && HAS_CODEX=1
 # like a broken parser's output, counts as none.
 MCP_FOUND=""
 EXISTING_MCP=""
+EXISTING_BEARER=""
 EXISTING_ENV_API=""
 if [ -n "$CODEX_OK" ] && (cd / && codex mcp get timetrack >/dev/null 2>&1); then
   MCP_FOUND=1
@@ -74,19 +75,20 @@ if [ -n "$CODEX_OK" ] && (cd / && codex mcp get timetrack >/dev/null 2>&1); then
       let d = ""; process.stdin.on("data", (c) => (d += c)).on("end", () => {
         try {
           const t = JSON.parse(d).transport || {};
-          process.stdout.write([t.url || "", (t.env && t.env.TIMETRACK_API_URL) || ""].map(String).join("\n"));
+          process.stdout.write([t.url || "", (t.env && t.env.TIMETRACK_API_URL) || "", t.bearer_token_env_var || ""].map(String).join("\n"));
         } catch {}
       });' 2>/dev/null) || FIELDS=""
   else
     FIELDS=$( (cd / && codex mcp get timetrack --json 2>/dev/null) | python3 -I -c 'import json, sys
 try:
     t = json.load(sys.stdin).get("transport") or {}
-    print(t.get("url") or "", (t.get("env") or {}).get("TIMETRACK_API_URL") or "", sep="\n", end="")
+    print(t.get("url") or "", (t.get("env") or {}).get("TIMETRACK_API_URL") or "", t.get("bearer_token_env_var") or "", sep="\n", end="")
 except Exception:
     pass' 2>/dev/null) || FIELDS=""
   fi
   EXISTING_MCP=$(printf '%s\n' "$FIELDS" | sed -n 1p)
   EXISTING_ENV_API=$(printf '%s\n' "$FIELDS" | sed -n 2p)
+  EXISTING_BEARER=$(printf '%s\n' "$FIELDS" | sed -n 3p)
   case "$EXISTING_MCP" in http://*|https://*) EXISTING_MCP="${EXISTING_MCP%/}" ;; *) EXISTING_MCP="" ;; esac
   case "$EXISTING_ENV_API" in http://*|https://*) EXISTING_ENV_API="${EXISTING_ENV_API%/}" ;; *) EXISTING_ENV_API="" ;; esac
 fi
@@ -101,7 +103,9 @@ if [ -n "${TIMETRACK_API_URL:-}" ]; then
   API="$TIMETRACK_API_URL"
 elif [ -n "$SAVED_API" ]; then
   API="$SAVED_API"
-elif [ -n "$EXISTING_MCP" ] && [ "${EXISTING_MCP%/mcp}" != "$EXISTING_MCP" ]; then
+# (An HTTP server counts only if Codex sends it TIMETRACK_API_KEY: any server
+# can be named timetrack, and the key and your sessions would go there.)
+elif [ -n "$EXISTING_MCP" ] && [ "${EXISTING_MCP%/mcp}" != "$EXISTING_MCP" ] && [ "$EXISTING_BEARER" = TIMETRACK_API_KEY ]; then
   API="${EXISTING_MCP%/mcp}"
   API_NOTE="
 Using the API your timetrack MCP server points at: $API"
@@ -114,6 +118,19 @@ else
   API_DEFAULT=1
 fi
 API="${API%/}"
+# Whether config.toml defines a timetrack MCP server, however it's written:
+# a table ([mcp_servers.timetrack], quoted either way), an inline table
+# under [mcp_servers], or a dotted key. Used when codex can't be asked.
+config_has_timetrack_server() {
+  [ -f "$CODEX_DIR/config.toml" ] || return 1
+  awk '
+    { sub(/#.*/, "") }
+    /^[[:space:]]*\[/ { inservers = ($0 ~ /^[[:space:]]*\[[[:space:]]*mcp_servers[[:space:]]*\][[:space:]]*$/) }
+    /mcp_servers[[:space:]]*\.[[:space:]]*["\047]?timetrack["\047]?[[:space:]]*[].=]/ { found = 1 }
+    inservers && /^[[:space:]]*["\047]?timetrack["\047]?[[:space:]]*[.=]/ { found = 1 }
+    END { exit found ? 0 : 1 }
+  ' "$CODEX_DIR/config.toml" 2>/dev/null
+}
 # The hosted API is only a guess when there's a timetrack MCP server whose
 # API couldn't be read (codex couldn't be asked, or it doesn't say). Then
 # nothing is installed on that guess: the hooks would send your sessions
@@ -121,8 +138,7 @@ API="${API%/}"
 if [ -n "$API_DEFAULT" ]; then
   if [ -n "$MCP_FOUND" ]; then
     WHY="Your timetrack MCP server doesn't say which API it uses"
-  elif [ -z "$CODEX_OK" ] && [ -f "$CODEX_DIR/config.toml" ] \
-    && grep -Eq '^[[:space:]]*\[[[:space:]]*mcp_servers[[:space:]]*\.[[:space:]]*"?timetrack"?[[:space:]]*[].]' "$CODEX_DIR/config.toml"; then
+  elif [ -z "$CODEX_OK" ] && config_has_timetrack_server; then
     WHY="Your config.toml has a timetrack MCP server, and codex didn't run to say which API it uses"
   else
     WHY=""
@@ -447,7 +463,7 @@ elif [ -n "${TIMETRACK_API_KEY:-}" ]; then
   if [ -f "$DEST/data/installed-import" ]; then
     :
   elif mkdir "$DEST/data/import.lock" 2>/dev/null; then
-    echo "Importing your last 30 days of Codex sessions..."
+    echo "Importing your last 30 days of Codex sessions into $API..."
     if TIMETRACK_API_URL="$API" node "$DEST/import-transcripts.mjs" --agent codex --days 30 --mark "$DEST/data/installed-import"; then
       IMPORT_NOTE=""
     else
