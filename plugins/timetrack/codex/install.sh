@@ -391,7 +391,7 @@ CONFIG="$CODEX_DIR/config.toml"
 # Hooks can also live inline in config.toml; Codex warns when a layer has both.
 # (Event tables: [[hooks.Stop]] and the like. Codex keeps which hooks you
 # trusted in [hooks.state."..."] tables, which aren't hooks.)
-if [ -f "$CONFIG" ] && grep -Eq "^[[:space:]]*\\[\\[?[[:space:]]*hooks[[:space:]]*\\.[[:space:]]*[\"']?[A-Z]" "$CONFIG"; then
+if [ -f "$CONFIG" ] && grep -Eq "^[[:space:]]*\\[\\[?[[:space:]]*hooks[[:space:]]*\\.[[:space:]]*[\"']?[A-Z]" "$CONFIG" 2>/dev/null; then
   HOOKS_NOTE="
 Your config.toml also defines hooks, so Codex will warn that this layer has
 hooks in both files. Both sets run. If you merge them into one file, trust
@@ -399,53 +399,19 @@ the moved hooks again in /hooks: Codex skips hooks whose position changed."
 else
   HOOKS_NOTE=""
 fi
-# Whether shell_environment_policy's exclude list (one line or several)
-# names the key. Only that keeps it out of commands: naming it elsewhere
-# (an MCP server's env, include_only) doesn't. When unsure, advise.
-# Only the root table counts ([profiles.x.shell_environment_policy] and
-# keys under other tables are other settings), and only the exact name.
-# Codex has two forms: the exclude list, and a filters map (NAME = "exclude").
-# It refuses a config that mixes them, so the advice follows the form in use.
-# Exit 0: excluded; 2: not, and filters are in use; 1: not.
-key_excluded() {
-  [ -f "$CONFIG" ] || return 1
-  awk '
-    { sub(/#.*/, "") }
-    /^[[:space:]]*\[/ {
-      intable = 1; inarr = 0
-      top = ($0 ~ /^[[:space:]]*\[[[:space:]]*shell_environment_policy[[:space:]]*\]/)
-      ftable = ($0 ~ /^[[:space:]]*\[[[:space:]]*shell_environment_policy[[:space:]]*\.[[:space:]]*filters[[:space:]]*\]/)
-      if (ftable) filters = 1
-    }
-    # filters as a key of the root table, or a dotted key before any table
-    (top && /^[[:space:]]*filters[[:space:]]*[.=]/) || (!intable && /^[[:space:]]*shell_environment_policy[[:space:]]*\.[[:space:]]*filters[[:space:]]*[.=]/) {
-      filters = 1
-      if ($0 ~ /["\047]?TIMETRACK_API_KEY["\047]?[[:space:]]*=[[:space:]]*["\047]exclude["\047]/) found = 1
-    }
-    ftable && /^[[:space:]]*["\047]?TIMETRACK_API_KEY["\047]?[[:space:]]*=[[:space:]]*["\047]exclude["\047]/ { found = 1 }
-    !inarr && ((top && /^[[:space:]]*exclude[[:space:]]*=[[:space:]]*\[/) ||
-               (!intable && /^[[:space:]]*shell_environment_policy[[:space:]]*\.[[:space:]]*exclude[[:space:]]*=[[:space:]]*\[/)) {
-      inarr = 1; sub(/^[^[]*\[/, "")
-    }
-    inarr { if ($0 ~ /["\047]TIMETRACK_API_KEY["\047]/) found = 1; if ($0 ~ /\]/) inarr = 0 }
-    END { exit found ? 0 : (filters ? 2 : 1) }
-  ' "$CONFIG" 2>/dev/null
-}
-if key_excluded; then
-  :
-elif [ $? -eq 2 ]; then
-  POLICY_NOTE="
-Recommended: keep your key out of the commands Codex runs. Your $CONFIG
-uses shell_environment_policy's filters (Codex won't load an exclude list
-next to them), so add this line to that filters table:
-  TIMETRACK_API_KEY = \"exclude\""
-else
-  POLICY_NOTE="
-Recommended: keep your key out of the commands Codex runs. In $CONFIG,
-add \"TIMETRACK_API_KEY\" to shell_environment_policy's exclude list, or add:
+# Always shown, both forms: Codex has an exclude list and a filters map and
+# won't load the two together, and telling from config.toml which one is in
+# use (and whether the key is already in it) means parsing TOML, which a
+# script gets wrong in ways that either hide this or break Codex. A tip
+# that's already done costs nothing.
+POLICY_NOTE="
+Recommended, unless it's already there: keep your key out of the commands
+Codex runs. In $CONFIG, add \"TIMETRACK_API_KEY\" to
+shell_environment_policy's exclude list, or add the table if you have none:
   [shell_environment_policy]
-  exclude = [\"TIMETRACK_API_KEY\"]"
-fi
+  exclude = [\"TIMETRACK_API_KEY\"]
+If that file uses [shell_environment_policy.filters] instead, add
+TIMETRACK_API_KEY = \"exclude\" there: Codex won't load the two forms together."
 
 # The API the hooks talk to, saved next to them for sessions started
 # without TIMETRACK_API_URL set (and for the next run of this script).
