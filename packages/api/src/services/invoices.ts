@@ -46,16 +46,17 @@ const localTime = (d: Date, tz: string) => {
   if (!f) timeFormatters.set(tz, (f = new Intl.DateTimeFormat("en-GB", { timeZone: tz, hour: "2-digit", minute: "2-digit", hourCycle: "h23" })));
   return f.format(d);
 };
-/** A period's start as the reader would say it: the date, and the time unless it's midnight. */
-export const periodStartLabel = (d: Date, tz: string) => {
-  const time = localTime(d, tz);
-  return time === "00:00" ? localDateKey(d, tz) : `${localDateKey(d, tz)} ${time}`;
-};
+/**
+ * Whether d is the first instant of its local day. Not "the clock reads
+ * 00:00": where daylight saving starts at midnight, that day starts at 01:00.
+ */
+const startsDay = (d: Date, tz: string) => localDateKey(new Date(d.getTime() - 1), tz) !== localDateKey(d, tz);
+/** A period's start as the reader would say it: the date, and the time unless it's the start of the day. */
+export const periodStartLabel = (d: Date, tz: string) =>
+  startsDay(d, tz) ? localDateKey(d, tz) : `${localDateKey(d, tz)} ${localTime(d, tz)}`;
 /** A period's (exclusive) end: the last day it covers, or the date and time it stops. */
-export const periodEndLabel = (d: Date, tz: string) => {
-  const time = localTime(d, tz);
-  return time === "00:00" ? localDateKey(new Date(d.getTime() - 1), tz) : `${localDateKey(d, tz)} ${time}`;
-};
+export const periodEndLabel = (d: Date, tz: string) =>
+  startsDay(d, tz) ? localDateKey(new Date(d.getTime() - 1), tz) : `${localDateKey(d, tz)} ${localTime(d, tz)}`;
 
 /** YYYY-MM-DD plus whole days (calendar arithmetic, no time zone involved). */
 export function addDays(dateKey: string, days: number): string {
