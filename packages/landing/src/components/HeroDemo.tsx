@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 
 /**
  * The hero's picture of the product: one client's agent sessions as the
@@ -25,8 +25,6 @@ const SESSIONS: Session[] = [
 /** Wall-clock time covered by at least one of them: what's billed. */
 const BILLED_SECONDS = 5050;
 const RATE = 150;
-/** How long the clocks tick before holding still. */
-const DEMO_SECONDS = 90;
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const clock = (s: number) => `${Math.floor(s / 3600)}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`;
@@ -34,19 +32,55 @@ const money = (n: number) => `$${n.toFixed(2)}`;
 
 const HeroDemo: React.FC = () => {
   const [elapsed, setElapsed] = useState(0);
+  // False on the server and with reduced motion: nothing moves then.
+  const [moving, setMoving] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const figure = useRef<HTMLElement>(null);
+  const pausedRef = useRef(false);
+  const sync = useRef<() => void>(() => undefined);
 
-  // The clocks run for a minute and a half, then hold (a page left open
-  // doesn't tick forever), and not at all with reduced motion.
+  // The clocks tick only while the card is on screen, the tab is in front
+  // and the visitor hasn't paused them, and pick up where they left off: a
+  // tab opened in the background shows them ticking when it's looked at.
   useEffect(() => {
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-    const start = Date.now();
-    const id = window.setInterval(() => {
-      const s = Math.floor((Date.now() - start) / 1000);
-      setElapsed(Math.min(s, DEMO_SECONDS));
-      if (s >= DEMO_SECONDS) window.clearInterval(id);
-    }, 1000);
-    return () => window.clearInterval(id);
+    setMoving(true);
+    let onScreen = true;
+    let total = 0;
+    let since: number | null = null;
+    const update = () => {
+      const tick = onScreen && document.visibilityState === "visible" && !pausedRef.current;
+      if (tick && since === null) since = Date.now();
+      if (!tick && since !== null) {
+        total += Date.now() - since;
+        since = null;
+      }
+      setElapsed(Math.floor((total + (since === null ? 0 : Date.now() - since)) / 1000));
+    };
+    sync.current = update;
+    const io =
+      typeof IntersectionObserver === "function" && figure.current
+        ? new IntersectionObserver(([entry]) => {
+            onScreen = entry.isIntersecting;
+            update();
+          })
+        : null;
+    if (io && figure.current) io.observe(figure.current);
+    document.addEventListener("visibilitychange", update);
+    update();
+    const id = window.setInterval(update, 1000);
+    return () => {
+      window.clearInterval(id);
+      io?.disconnect();
+      document.removeEventListener("visibilitychange", update);
+    };
   }, []);
+
+  const togglePause = () => {
+    pausedRef.current = !pausedRef.current;
+    setPaused(pausedRef.current);
+    sync.current();
+  };
 
   const running = SESSIONS.filter((s) => s.running).length;
   const agentSeconds = SESSIONS.reduce((sum, s) => sum + s.seconds, 0) + running * elapsed;
@@ -54,54 +88,69 @@ const HeroDemo: React.FC = () => {
   const billedSeconds = BILLED_SECONDS + elapsed;
 
   return (
-    <figure
-      role="img"
-      aria-label="Example: three agent sessions for one client, two running at once and one paused at its last activity. Agent time grows twice as fast as billed time, because overlapping time is billed once."
-      className="w-full max-w-xl rounded-lg border border-neon-purple/50 bg-black/60 shadow-neon font-mono text-sm backdrop-blur-sm"
-    >
-      <div className="flex items-center justify-between gap-4 border-b border-neon-purple/30 px-4 py-2 text-xs text-gray-400">
-        <span>Acme Inc. · today</span>
-        <span className="flex items-center gap-2 text-neon-green">
-          <span className="h-2 w-2 rounded-full bg-neon-green motion-safe:animate-pulse" aria-hidden="true" />
-          {running} running
-        </span>
-      </div>
+    <div className="w-full max-w-xl">
+      <figure
+        ref={figure}
+        role="img"
+        aria-label="Example: three agent sessions for one client, two running at once and one paused at its last activity. Agent time grows twice as fast as billed time, because overlapping time is billed once."
+        className="w-full rounded-lg border border-neon-purple/50 bg-black/60 shadow-neon font-mono text-sm backdrop-blur-sm"
+      >
+        <div className="flex items-center justify-between gap-4 border-b border-neon-purple/30 px-4 py-2 text-xs text-gray-400">
+          <span>Acme Inc. · today</span>
+          <span className="flex items-center gap-2 text-neon-green">
+            <span
+              className={`h-2 w-2 rounded-full bg-neon-green ${moving && !paused ? "motion-safe:animate-pulse" : ""}`}
+              aria-hidden="true"
+            />
+            {running} running
+          </span>
+        </div>
 
-      <ul className="divide-y divide-neon-purple/20">
-        {SESSIONS.map((s) => (
-          <li key={`${s.repo}:${s.branch}`} className="flex items-center justify-between gap-4 px-4 py-3">
-            <div className="min-w-0">
-              <p className="truncate text-gray-100">
-                {s.repo} <span className="text-gray-400">· {s.branch}</span>
-              </p>
-              <p className="mt-0.5 text-xs">
-                <span className="text-purple-400">{s.agent}</span>{" "}
-                <span className={s.running ? "text-neon-green" : "text-amber-300"}>· {s.note}</span>
-              </p>
-            </div>
-            <span className={`shrink-0 tabular-nums text-base ${s.running ? "text-gray-100" : "text-gray-400"}`}>
-              {clock(s.seconds + (s.running ? elapsed : 0))}
-            </span>
-          </li>
-        ))}
-      </ul>
+        <ul className="divide-y divide-neon-purple/20">
+          {SESSIONS.map((s) => (
+            <li key={`${s.repo}:${s.branch}`} className="flex items-center justify-between gap-4 px-4 py-3">
+              <div className="min-w-0">
+                <p className="truncate text-gray-100">
+                  {s.repo} <span className="text-gray-400">· {s.branch}</span>
+                </p>
+                <p className="mt-0.5 text-xs">
+                  <span className="text-purple-400">{s.agent}</span>{" "}
+                  <span className={s.running ? "text-neon-green" : "text-amber-300"}>· {s.note}</span>
+                </p>
+              </div>
+              <span className={`shrink-0 tabular-nums text-base ${s.running ? "text-gray-100" : "text-gray-400"}`}>
+                {clock(s.seconds + (s.running ? elapsed : 0))}
+              </span>
+            </li>
+          ))}
+        </ul>
 
-      <dl className="grid grid-cols-3 gap-2 border-t border-neon-purple/30 px-4 py-3 text-xs">
-        <div>
-          <dt className="text-gray-400">Agent time</dt>
-          <dd className="mt-1 tabular-nums text-base text-gray-100">{clock(agentSeconds)}</dd>
-        </div>
-        <div>
-          <dt className="text-gray-400">Billed</dt>
-          <dd className="mt-1 tabular-nums text-base text-neon-green">{clock(billedSeconds)}</dd>
-        </div>
-        <div className="text-right">
-          <dt className="text-gray-400">At ${RATE}/h</dt>
-          <dd className="mt-1 tabular-nums text-base text-gray-100">{money((billedSeconds / 3600) * RATE)}</dd>
-        </div>
-      </dl>
-      <p className="px-4 pb-3 text-xs text-gray-400">Overlapping time is billed once, and the timesheet says so.</p>
-    </figure>
+        <dl className="grid grid-cols-3 gap-2 border-t border-neon-purple/30 px-4 py-3 text-xs">
+          <div>
+            <dt className="text-gray-400">Agent time</dt>
+            <dd className="mt-1 tabular-nums text-base text-gray-100">{clock(agentSeconds)}</dd>
+          </div>
+          <div>
+            <dt className="text-gray-400">Billed</dt>
+            <dd className="mt-1 tabular-nums text-base text-neon-green">{clock(billedSeconds)}</dd>
+          </div>
+          <div className="text-right">
+            <dt className="text-gray-400">At ${RATE}/h</dt>
+            <dd className="mt-1 tabular-nums text-base text-gray-100">{money((billedSeconds / 3600) * RATE)}</dd>
+          </div>
+        </dl>
+        <p className="px-4 pb-3 text-xs text-gray-400">Overlapping time is billed once, and the timesheet says so.</p>
+      </figure>
+      {/* Outside the figure (an image to screen readers), and only where
+          the clocks move. */}
+      <button
+        type="button"
+        onClick={togglePause}
+        className={`mt-2 text-xs text-gray-400 underline underline-offset-4 hover:text-white ${moving ? "" : "invisible"}`}
+      >
+        {paused ? "Play the demo" : "Pause the demo"}
+      </button>
+    </div>
   );
 };
 

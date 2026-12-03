@@ -64,10 +64,13 @@ const Hero: React.FC = () => {
         {installCommand && (
           <pre className="mt-10 max-w-full overflow-x-auto whitespace-pre-wrap text-sm md:text-base bg-black/40 border border-neon-purple/40 rounded-md px-4 py-3 text-neon-green">
             {/* Wraps only at spaces: a break after a hyphen would show
-                "--" and "marketplace" as two arguments. The text (and what
-                gets copied) is the command as is. */}
+                "--" and "marketplace" as two arguments. The prompt can't be
+                selected, so what gets copied is the command as is. */}
             <code>
-              {`$ ${installCommand}`.split(" ").map((word, i) => (
+              <span className="select-none" aria-hidden="true">
+                ${" "}
+              </span>
+              {installCommand.split(" ").map((word, i) => (
                 <React.Fragment key={i}>
                   {i > 0 && " "}
                   <span className="whitespace-nowrap">{word}</span>
