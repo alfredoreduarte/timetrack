@@ -8,6 +8,7 @@ const PRO_FEATURES = [
   "Up to 25 AI agent timers running at once",
   "Full history in timesheets and imports",
   "Client share links",
+  "Numbered invoices from your timesheet (print or PDF)",
   "AI usage cost lines on invoices",
   "Billing policies per client",
 ];

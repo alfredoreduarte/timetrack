@@ -59,6 +59,7 @@ claude mcp add timetrack -e TIMETRACK_API_KEY=tt_… -- node /absolute/path/to/p
 | `list_tasks` / `create_task` / `update_task` | Tasks |
 | `timesheet` | Client-ready timesheet (Markdown or JSON) with overlap-aware billing |
 | `create_share_link` / `list_share_links` / `revoke_share_link` | Read-only timesheet links for clients |
+| `create_invoice` / `list_invoices` / `update_invoice` | Numbered invoices for a client and period (Pro); mark them paid or void |
 | `report_usage` | Token usage per model → API-equivalent cost lines |
 
 Entries created through MCP are flagged as AI work (`isAiGenerated`) unless the
