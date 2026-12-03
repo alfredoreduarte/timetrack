@@ -28,12 +28,39 @@ CODEX_DIR="${CODEX_HOME:-$HOME/.codex}"
 DEST="$CODEX_DIR/timetrack"
 HOOKS="$CODEX_DIR/hooks.json"
 SOURCE="${TIMETRACK_SOURCE:-https://raw.githubusercontent.com/alfredoreduarte/timetrack/main/plugins/timetrack}"
-# The API: TIMETRACK_API_URL when set, else the one a previous run saved
-# (a rerun to update never switches a self-hosted setup to the hosted one),
-# else the hosted one.
+# An existing timetrack MCP server's URL (codex run from / so no project's
+# config is merged in; its JSON goes through stdin, never a command line).
+EXISTING_MCP=""
+if command -v codex >/dev/null 2>&1 && (cd / && codex mcp get timetrack >/dev/null 2>&1); then
+  EXISTING_MCP=$( (cd / && codex mcp get timetrack --json 2>/dev/null) | node -e '
+    let d = ""; process.stdin.on("data", (c) => (d += c)).on("end", () => {
+      try { const j = JSON.parse(d); process.stdout.write(String((j.transport && j.transport.url) || "")); } catch {}
+    });' 2>/dev/null || true)
+  if [ -z "$EXISTING_MCP" ]; then
+    EXISTING_MCP=$( (cd / && codex mcp get timetrack --json 2>/dev/null) | python3 -c 'import json, sys
+try:
+    print((json.load(sys.stdin).get("transport") or {}).get("url") or "", end="")
+except Exception:
+    pass' 2>/dev/null || true)
+  fi
+fi
+# The API: TIMETRACK_API_URL when set; else the one a previous run saved (a
+# rerun never switches a self-hosted setup to the hosted one); else the one
+# an existing timetrack MCP server uses; else the hosted one.
 SAVED_API=""
 if [ -f "$DEST/api-url" ]; then IFS= read -r SAVED_API <"$DEST/api-url" || true; fi
-API="${TIMETRACK_API_URL:-${SAVED_API:-https://api.track.alfredo.re}}"
+API_NOTE=""
+if [ -n "${TIMETRACK_API_URL:-}" ]; then
+  API="$TIMETRACK_API_URL"
+elif [ -n "$SAVED_API" ]; then
+  API="$SAVED_API"
+elif [ -n "$EXISTING_MCP" ] && [ "${EXISTING_MCP%/mcp}" != "$EXISTING_MCP" ]; then
+  API="${EXISTING_MCP%/mcp}"
+  API_NOTE="
+Using the API your timetrack MCP server points at: $API"
+else
+  API="https://api.track.alfredo.re"
+fi
 API="${API%/}"
 
 fail() {
@@ -264,7 +291,9 @@ mv "$DEST/import-transcripts.mjs.download" "$DEST/import-transcripts.mjs"
 POLICY_NOTE=""
 CONFIG="$CODEX_DIR/config.toml"
 # Hooks can also live inline in config.toml; Codex warns when a layer has both.
-if [ -f "$CONFIG" ] && grep -Eq '^[[:space:]]*\[\[?[[:space:]]*hooks[].]' "$CONFIG"; then
+# (Event tables: [[hooks.Stop]] and the like. Codex keeps which hooks you
+# trusted in [hooks.state."..."] tables, which aren't hooks.)
+if [ -f "$CONFIG" ] && grep -Eq "^[[:space:]]*\\[\\[?[[:space:]]*hooks[[:space:]]*\\.[[:space:]]*[\"']?[A-Z]" "$CONFIG"; then
   HOOKS_NOTE="
 Your config.toml also defines hooks, so Codex will warn that this layer has
 hooks in both files. Both sets run. If you merge them into one file, trust
@@ -272,7 +301,7 @@ the moved hooks again in /hooks: Codex skips hooks whose position changed."
 else
   HOOKS_NOTE=""
 fi
-if ! { [ -f "$CONFIG" ] && grep -v '^[[:space:]]*#' "$CONFIG" 2>/dev/null | grep 'exclude' | grep -q 'TIMETRACK_API_KEY'; }; then
+if ! { [ -f "$CONFIG" ] && grep -v '^[[:space:]]*#' "$CONFIG" 2>/dev/null | grep -v 'bearer_token_env_var' | grep -q 'TIMETRACK_API_KEY'; }; then
   POLICY_NOTE="
 Recommended: keep your key out of the commands Codex runs. In $CONFIG,
 add \"TIMETRACK_API_KEY\" to shell_environment_policy's exclude list, or add:
@@ -284,36 +313,17 @@ fi
 # without TIMETRACK_API_URL set (and for the next run of this script).
 printf '%s\n' "$API" >"$DEST/api-url"
 
-# 4. The MCP server. One named timetrack that's already there stays as it
-# is, unless it points at another API than this setup now uses (a rerun
-# with a new TIMETRACK_API_URL): it would keep getting the key, so it's
-# moved to this API.
+# 4. The MCP server. One named timetrack that's already there is the user's
+# and stays as it is; if it points at another API than this setup uses, the
+# fix is printed (removing it would also drop its settings).
 MCP_CMD="codex mcp add timetrack --url $API/mcp --bearer-token-env-var TIMETRACK_API_KEY"
-mcp_url() {
-  JSON=$(codex mcp get timetrack --json 2>/dev/null) || return 0
-  if [ -n "$NODE_OK" ]; then
-    node -e 'try { const j = JSON.parse(process.argv[1]); process.stdout.write(String((j.transport && j.transport.url) || "")); } catch {}' "$JSON" 2>/dev/null || true
-  elif [ -n "$PYTHON_OK" ]; then
-    python3 -c 'import json, sys
-try:
-    j = json.loads(sys.argv[1])
-    print((j.get("transport") or {}).get("url") or "", end="")
-except Exception:
-    pass' "$JSON" 2>/dev/null || true
-  fi
-}
 if command -v codex >/dev/null 2>&1; then
-  if codex mcp get timetrack >/dev/null 2>&1; then
-    CURRENT_MCP=$(mcp_url)
-    if [ -z "$CURRENT_MCP" ] || [ "${CURRENT_MCP%/}" = "$API/mcp" ]; then
-      MCP_NOTE="The timetrack MCP server was already set up; left as it is."
-    elif codex mcp remove timetrack >/dev/null 2>&1 \
-      && codex mcp add timetrack --url "$API/mcp" --bearer-token-env-var TIMETRACK_API_KEY >/dev/null 2>&1; then
-      MCP_NOTE="Moved the timetrack MCP server from $CURRENT_MCP to $API/mcp."
-    else
-      MCP_NOTE="The timetrack MCP server points at $CURRENT_MCP, not $API/mcp. Fix it with:
+  if [ -n "$EXISTING_MCP" ] && [ "${EXISTING_MCP%/}" != "$API/mcp" ]; then
+    MCP_NOTE="Your timetrack MCP server points at $EXISTING_MCP, not $API/mcp, which the hooks use.
+It was left as it is; to point it here (its other settings would go):
   codex mcp remove timetrack && $MCP_CMD"
-    fi
+  elif (cd / && codex mcp get timetrack >/dev/null 2>&1); then
+    MCP_NOTE="The timetrack MCP server was already set up; left as it is."
   elif codex mcp add timetrack --url "$API/mcp" --bearer-token-env-var TIMETRACK_API_KEY >/dev/null 2>&1; then
     MCP_NOTE="Added the timetrack MCP server."
   else
@@ -382,7 +392,7 @@ fi
 
 cat <<EOF
 TimeTrack hooks installed in $HOOKS.
-$MCP_NOTE$POLICY_NOTE$HOOKS_NOTE
+$MCP_NOTE$API_NOTE$POLICY_NOTE$HOOKS_NOTE
 
 $STEPS
 EOF
