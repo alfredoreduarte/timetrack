@@ -44,23 +44,29 @@ command -v curl >/dev/null 2>&1 || fail "curl is required."
 NODE_OK=""
 PYTHON_OK=""
 node -e 0 >/dev/null 2>&1 && NODE_OK=1
-python3 -c 0 >/dev/null 2>&1 && PYTHON_OK=1
+# python3 always runs isolated (-I): the current directory never goes on its
+# path, so a json.py in whatever folder this runs from can't be imported.
+python3 -I -c 0 >/dev/null 2>&1 && PYTHON_OK=1
 [ -n "$NODE_OK$PYTHON_OK" ] || fail "node or python3 is required to edit $HOOKS."
 HAS_CODEX=""
+CODEX_OK=""
 command -v codex >/dev/null 2>&1 && HAS_CODEX=1
+# On PATH isn't enough (a version manager's shim can fail); every codex
+# command runs from /, away from any project's config.
+[ -n "$HAS_CODEX" ] && (cd / && codex --version >/dev/null 2>&1) && CODEX_OK=1
 
 # An existing timetrack MCP server's URL (its JSON goes through stdin, never
 # a command line; anything but a URL, like a broken parser's output, counts
 # as none).
 EXISTING_MCP=""
-if [ -n "$HAS_CODEX" ] && (cd / && codex mcp get timetrack >/dev/null 2>&1); then
+if [ -n "$CODEX_OK" ] && (cd / && codex mcp get timetrack >/dev/null 2>&1); then
   if [ -n "$NODE_OK" ]; then
     EXISTING_MCP=$( (cd / && codex mcp get timetrack --json 2>/dev/null) | node -e '
       let d = ""; process.stdin.on("data", (c) => (d += c)).on("end", () => {
         try { const j = JSON.parse(d); process.stdout.write(String((j.transport && j.transport.url) || "")); } catch {}
       });' 2>/dev/null) || EXISTING_MCP=""
   else
-    EXISTING_MCP=$( (cd / && codex mcp get timetrack --json 2>/dev/null) | python3 -c 'import json, sys
+    EXISTING_MCP=$( (cd / && codex mcp get timetrack --json 2>/dev/null) | python3 -I -c 'import json, sys
 try:
     print((json.load(sys.stdin).get("transport") or {}).get("url") or "", end="")
 except Exception:
@@ -74,6 +80,7 @@ fi
 SAVED_API=""
 if [ -f "$DEST/api-url" ]; then IFS= read -r SAVED_API <"$DEST/api-url" || true; fi
 API_NOTE=""
+API_DEFAULT=""
 if [ -n "${TIMETRACK_API_URL:-}" ]; then
   API="$TIMETRACK_API_URL"
 elif [ -n "$SAVED_API" ]; then
@@ -84,6 +91,7 @@ elif [ -n "$EXISTING_MCP" ] && [ "${EXISTING_MCP%/mcp}" != "$EXISTING_MCP" ]; th
 Using the API your timetrack MCP server points at: $API"
 else
   API="https://api.track.alfredo.re"
+  API_DEFAULT=1
 fi
 API="${API%/}"
 
@@ -200,7 +208,7 @@ EOF
 }
 
 merge_python3() {
-  python3 - "$HOOKS" "$DEST/track.sh" <<'EOF'
+  python3 -I - "$HOOKS" "$DEST/track.sh" <<'EOF'
 import json, os, sys
 file, script = sys.argv[1], sys.argv[2]
 def refuse(why):
@@ -320,14 +328,26 @@ add \"TIMETRACK_API_KEY\" to shell_environment_policy's exclude list, or add:
 fi
 
 # The API the hooks talk to, saved next to them for sessions started
-# without TIMETRACK_API_URL set (and for the next run of this script).
-printf '%s\n' "$API" >"$DEST/api-url"
+# without TIMETRACK_API_URL set (and for the next run of this script). Not
+# the hosted default when codex couldn't be asked about an existing server:
+# the next run, with codex working, can still pick that server's API.
+if [ -z "$API_DEFAULT" ] || [ -n "$CODEX_OK" ]; then
+  printf '%s\n' "$API" >"$DEST/api-url"
+fi
 
 # 4. The MCP server. One named timetrack that's already there is the user's
 # and stays as it is; if it points at another API than this setup uses, the
 # fix is printed (removing it would also drop its settings).
 MCP_CMD="codex mcp add timetrack --url $API/mcp --bearer-token-env-var TIMETRACK_API_KEY"
-if [ -n "$HAS_CODEX" ]; then
+# When codex couldn't be asked, the add is only advice, after a check:
+# codex mcp add replaces a server of the same name.
+MCP_CHECK="check for one with: codex mcp get timetrack
+If there's none, add it with: $MCP_CMD"
+if [ -z "$HAS_CODEX" ]; then
+  MCP_NOTE="codex isn't on your PATH, so the MCP server wasn't set up; $MCP_CHECK"
+elif [ -z "$CODEX_OK" ]; then
+  MCP_NOTE="codex didn't run, so the MCP server wasn't set up; once it does, rerun this or $MCP_CHECK"
+else
   if [ -n "$EXISTING_MCP" ] && [ "$EXISTING_MCP" != "$API/mcp" ]; then
     MCP_NOTE="Your timetrack MCP server points at $EXISTING_MCP, not $API/mcp, which the hooks use.
 It was left as it is; to point it here (its other settings would go):
@@ -341,8 +361,6 @@ It was left as it is; to point it here (its other settings would go):
   else
     MCP_NOTE="Couldn't add the MCP server; run: $MCP_CMD"
   fi
-else
-  MCP_NOTE="codex isn't on your PATH; to add the MCP server, run: $MCP_CMD"
 fi
 
 # 5. Past sessions, now if the key is set (needs Node 18+). The lock is the
