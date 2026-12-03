@@ -39,18 +39,18 @@ const HeroDemo: React.FC = () => {
   const pausedRef = useRef(false);
   const sync = useRef<() => void>(() => undefined);
 
-  // The clocks tick only while the card is on screen, the tab is in front
-  // and the visitor hasn't paused them, and pick up where they left off: a
-  // tab opened in the background shows them ticking when it's looked at.
+  // The clocks tick only while the card is on screen, the tab is in front,
+  // the visitor hasn't paused them and doesn't ask for reduced motion (read
+  // live: turning it on mid-visit holds them), and pick up where they left
+  // off: a tab opened in the background shows them ticking when it's looked at.
   useEffect(() => {
-    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
-    setMoving(true);
+    const still = window.matchMedia?.("(prefers-reduced-motion: reduce)");
     let onScreen = true;
     // performance.now(): a system clock change can't make the clocks jump back.
     let total = 0;
     let since: number | null = null;
     const update = () => {
-      const tick = onScreen && document.visibilityState === "visible" && !pausedRef.current;
+      const tick = onScreen && document.visibilityState === "visible" && !pausedRef.current && !still?.matches;
       if (tick && since === null) since = performance.now();
       if (!tick && since !== null) {
         total += performance.now() - since;
@@ -68,13 +68,19 @@ const HeroDemo: React.FC = () => {
           })
         : null;
     if (io && figure.current) io.observe(figure.current);
+    const onMotion = () => {
+      setMoving(!still?.matches);
+      update();
+    };
     document.addEventListener("visibilitychange", update);
-    update();
+    still?.addEventListener?.("change", onMotion);
+    onMotion();
     const id = window.setInterval(update, 1000);
     return () => {
       window.clearInterval(id);
       io?.disconnect();
       document.removeEventListener("visibilitychange", update);
+      still?.removeEventListener?.("change", onMotion);
     };
   }, []);
 
