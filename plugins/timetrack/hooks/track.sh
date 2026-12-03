@@ -12,7 +12,12 @@
 AGENT="${1:-claude_code}"
 case "$AGENT" in claude_code|codex) ;; *) exit 0 ;; esac
 # Plugin options (set at install) win; plain env vars work for manual setups.
-API="${CLAUDE_PLUGIN_OPTION_API_URL:-${TIMETRACK_API_URL:-https://api.track.alfredo.re}}"
+# The Codex installer saves a self-hosted API's URL next to this script.
+SAVED_API=""
+if [ "$AGENT" = codex ] && [ -f "$(dirname "$0")/api-url" ]; then
+  IFS= read -r SAVED_API <"$(dirname "$0")/api-url" || true
+fi
+API="${CLAUDE_PLUGIN_OPTION_API_URL:-${TIMETRACK_API_URL:-${SAVED_API:-https://api.track.alfredo.re}}}"
 API="${API%/}"
 KEY="${CLAUDE_PLUGIN_OPTION_API_KEY:-${TIMETRACK_API_KEY:-}}"
 [ -n "$KEY" ] || exit 0

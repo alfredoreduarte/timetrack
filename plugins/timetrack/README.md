@@ -53,11 +53,12 @@ timesheets.
 
 The OpenAI Codex CLI runs the same hook script.
 
-1. Put your API key in your shell profile (`~/.zshrc`, `~/.bashrc`) — create
+1. Put your API key in `~/.zshrc` or `~/.bashrc` (not `~/.zshenv`, which
+   every shell runs, including the ones Codex runs commands in) — create
    one in TimeTrack under **Integrations** — and open a new terminal:
    `export TIMETRACK_API_KEY=tt_...` The hook and the MCP server both read
    it from there; the script never writes it anywhere. (Self-hosting? Also
-   set `TIMETRACK_API_URL`.)
+   set `TIMETRACK_API_URL`; the script also saves it for the hooks.)
 2. Run:
 
    ```
@@ -73,7 +74,8 @@ as they are, the first time the file is changed the original is kept as
 `hooks.json.before-timetrack`, and a symlinked `hooks.json` is edited where
 it points. It adds the `timetrack` MCP server with `codex mcp add`. With the
 key already set, it imports your last 30 days of Codex sessions right away
-(needs Node 18+; `TIMETRACK_IMPORT_HISTORY=false` skips it). The first
+(needs Node 18+; `TIMETRACK_IMPORT_HISTORY=false` when running the script
+turns importing off for good, the hook's too). The first
 session after you trust the hooks imports again in the background, picking
 up sessions you ran before trusting them; imports are keyed by session, so
 nothing is counted twice. Running it again updates the
@@ -84,14 +86,17 @@ or `python3`.
 It also adds `TIMETRACK_API_KEY` to `shell_environment_policy.exclude` in
 `~/.codex/config.toml`, which keeps the key out of the environment of the
 commands Codex runs, so it doesn't show up in `env`, logs or anything those
-commands start; the hooks and the MCP server still get it. If your config
-already sets a top-level `shell_environment_policy`, it's left alone and the
-script tells you what to add. A profile, a project's `.codex/config.toml` or a
-system config that sets its own `exclude` list replaces this one whenever it
-applies, so add `TIMETRACK_API_KEY` to that list too (the script points out
-the profiles and system config it finds). Your shell profile is still a file
-an agent can read: if the key ever leaks, revoke it in TimeTrack and create a
-new one.
+commands start; the hooks and the MCP server still get it. Exclude lists
+replace each other across Codex's config layers (a profile's or a project's
+`.codex/config.toml` replaces the one in `~/.codex/config.toml`, which
+replaces the system one in `/etc/codex/config.toml`). So if any config the
+script can see already mentions `shell_environment_policy`, or `config.toml`
+can't be written, it changes nothing and tells you to add `TIMETRACK_API_KEY`
+to the list that applies yourself (repeating the system list's entries if you
+start one in `~/.codex/config.toml`). It also warns when your shell exports
+the key for every shell it starts, which would undo the exclusion. Your shell
+profile is still a file an agent can read: if the key ever leaks, revoke it in
+TimeTrack and create a new one.
 
 Sessions then behave as described above: a timer per session, paused at the
 last activity, stopped when the session ends, matched to a project by repo.

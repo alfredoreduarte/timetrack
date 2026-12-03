@@ -253,65 +253,75 @@ mv "$DEST/track.sh.download" "$DEST/track.sh"
 mv "$DEST/import-transcripts.mjs.download" "$DEST/import-transcripts.mjs"
 
 # 3. Codex passes your environment to the commands it runs, so the key would
-# show up in `env` and anything those commands log or pass on. Excluding it
-# there keeps it for the hooks and the MCP server only. A config.toml that
-# already sets a top-level shell_environment_policy is left alone, with a
-# note: only a TOML parser could edit it safely. Keys may be quoted in TOML.
+# show up in `env` and anything those commands log or pass on. An exclude
+# list in shell_environment_policy keeps it for the hooks and the MCP server
+# only. Config layers replace each other's lists (a profile's or a project's
+# replaces the user's, which replaces the system's), so TimeTrack adds its
+# list only where nothing else could be affected: no Codex config it can see
+# mentions shell_environment_policy, and config.toml can be written.
+# Otherwise it changes nothing and says what to add where.
 CONFIG="$CODEX_DIR/config.toml"
-Q="[\"']?"
-POLICY_RE="^[[:space:]]*(\\[[[:space:]]*${Q}shell_environment_policy${Q}[[:space:]]*[].]|${Q}shell_environment_policy${Q}[[:space:]]*[.=])"
-EXCLUDE_RE="^[[:space:]]*(${Q}shell_environment_policy${Q}[[:space:]]*\\.[[:space:]]*)?${Q}exclude${Q}[[:space:]]*="
 POLICY_NOTE=""
-if [ -f "$CONFIG" ] && grep -Eq "$POLICY_RE" "$CONFIG"; then
-  if ! grep -E "$EXCLUDE_RE" "$CONFIG" | grep -q 'TIMETRACK_API_KEY'; then
-    POLICY_NOTE="
-Your config.toml sets a shell_environment_policy, so it was left as it is.
-Add \"TIMETRACK_API_KEY\" to its exclude list, to keep your key out of the
-environment of the commands Codex runs."
+MENTIONS=""
+for f in "$CONFIG" "$CODEX_DIR"/*.config.toml /etc/codex/config.toml; do
+  if [ -f "$f" ] && grep -q 'shell_environment_policy' "$f" 2>/dev/null; then
+    MENTIONS="$MENTIONS
+    $f"
   fi
+done
+if [ -e "$CONFIG" ]; then WRITABLE=$([ -w "$CONFIG" ] && echo yes || echo no); else WRITABLE=$([ -w "$CODEX_DIR" ] && echo yes || echo no); fi
+if [ -n "$MENTIONS" ] || [ "$WRITABLE" != yes ]; then
+  if [ -n "$MENTIONS" ]; then WHY="these already mention shell_environment_policy:$MENTIONS"; else WHY="$CONFIG can't be written."; fi
+  POLICY_NOTE="
+TimeTrack didn't change your Codex config, because $WHY
+To keep your key out of the commands Codex runs, add \"TIMETRACK_API_KEY\" to
+the shell_environment_policy exclude list that applies. A list in
+~/.codex/config.toml replaces the system one (/etc/codex/config.toml), so
+repeat that one's entries there; a profile's or a project's list replaces it
+in turn."
 else
-  BACKUP="$DEST/config.toml.before-timetrack-edit"
-  [ -f "$CONFIG" ] && cp "$CONFIG" "$BACKUP"
+  BACKUP=""
+  if [ -f "$CONFIG" ]; then BACKUP=$(mktemp "${TMPDIR:-/tmp}/timetrack-config.XXXXXX") && cat "$CONFIG" >"$BACKUP"; fi
+  ADDED=yes
   # Starts on a line of its own even if the file doesn't end with a newline.
-  if [ -s "$CONFIG" ] && [ -n "$(tail -c 1 "$CONFIG")" ]; then echo >>"$CONFIG"; fi
-  cat >>"$CONFIG" <<'EOF'
+  if [ -s "$CONFIG" ] && [ -n "$(tail -c 1 "$CONFIG")" ]; then echo >>"$CONFIG" || ADDED=no; fi
+  if [ "$ADDED" = yes ] && ! cat >>"$CONFIG" <<'EOF'
 
 # Added by TimeTrack: keeps your TimeTrack key out of the environment of the
 # commands Codex runs.
 [shell_environment_policy]
 exclude = ["TIMETRACK_API_KEY"]
 EOF
-  # A config this script misread would no longer load; where python3 can
-  # parse TOML, check, and put the original back if it doesn't.
-  if python3 -c 'import tomllib' >/dev/null 2>&1 \
+  then
+    ADDED=no
+  fi
+  # A config that wouldn't load after the edit is put back (where python3
+  # can parse TOML to tell).
+  if [ "$ADDED" = yes ] && python3 -c 'import tomllib' >/dev/null 2>&1 \
     && ! python3 -c 'import sys, tomllib; tomllib.load(open(sys.argv[1], "rb"))' "$CONFIG" >/dev/null 2>&1; then
-    if [ -f "$BACKUP" ]; then cat "$BACKUP" >"$CONFIG"; else rm -f "$CONFIG"; fi
+    ADDED=no
+  fi
+  if [ "$ADDED" != yes ]; then
+    if [ -n "$BACKUP" ]; then cat "$BACKUP" >"$CONFIG" 2>/dev/null || true; else rm -f "$CONFIG"; fi
     POLICY_NOTE="
-TimeTrack couldn't add its shell_environment_policy to your config.toml,
-which was left as it was. Add \"TIMETRACK_API_KEY\" to its exclude list, to
-keep your key out of the environment of the commands Codex runs."
+TimeTrack couldn't add its exclude list to $CONFIG, which was left as
+it was. To keep your key out of the commands Codex runs, add \"TIMETRACK_API_KEY\"
+to the exclude list of its shell_environment_policy."
   fi
-  rm -f "$BACKUP"
+  [ -n "$BACKUP" ] && rm -f "$BACKUP"
 fi
-# Profiles, and an admin's system config, that set their own exclude list
-# replace this one when they apply: say so. (A project's .codex/config.toml
-# can do the same; the README says it.)
-OTHERS=""
-for f in "$CODEX_DIR"/*.config.toml /etc/codex/config.toml; do
-  if [ -f "$f" ] && [ "$f" != "$CONFIG" ] && grep -Eq "$EXCLUDE_RE" "$f"; then
-    OTHERS="$OTHERS
-  $f"
-  fi
-done
-if [ -f "$CONFIG" ] && grep -Eq "^[[:space:]]*\\[[[:space:]]*${Q}profiles${Q}[[:space:]]*\\..*shell_environment_policy" "$CONFIG"; then
-  OTHERS="$OTHERS
-  $CONFIG (a profile's policy)"
-fi
-if [ -n "$OTHERS" ]; then
+# A shell that exports the key for every shell it starts (e.g. from
+# ~/.zshenv) puts it back in the commands Codex runs, whatever the policy.
+if [ -n "${SHELL:-}" ] && [ -n "$(env -u TIMETRACK_API_KEY "$SHELL" -c 'printenv TIMETRACK_API_KEY' 2>/dev/null </dev/null)" ]; then
   POLICY_NOTE="$POLICY_NOTE
-These set their own shell_environment_policy, which replaces TimeTrack's
-exclude list whenever they apply; add \"TIMETRACK_API_KEY\" to theirs too:$OTHERS"
+Your shell sets TIMETRACK_API_KEY for every shell it starts (from ~/.zshenv,
+say), which puts it back in the commands Codex runs. Move the export to
+~/.zshrc or ~/.bashrc."
 fi
+
+# The API the hook talks to, when it isn't the hosted one: saved next to it,
+# for sessions started without TIMETRACK_API_URL set.
+if [ "$API" = "https://api.track.alfredo.re" ]; then rm -f "$DEST/api-url"; else printf '%s\n' "$API" >"$DEST/api-url"; fi
 
 # 4. The MCP server, unless one named timetrack is already there.
 MCP_CMD="codex mcp add timetrack --url $API/mcp --bearer-token-env-var TIMETRACK_API_KEY"
@@ -330,8 +340,12 @@ fi
 # 5. Past sessions, now if the key is set (needs Node 18+). The lock is the
 # hook's, so the two never import at once.
 IMPORT_NOTE="Your last 30 days of Codex sessions are imported on the first session after that."
+mkdir -p "$DEST/data"
 if [ "${TIMETRACK_IMPORT_HISTORY:-true}" != "true" ]; then
-  IMPORT_NOTE=""
+  # Saved where the hook looks, so the first session doesn't import either.
+  : >"$DEST/data/history-imported"
+  IMPORT_NOTE="Past sessions aren't imported (TIMETRACK_IMPORT_HISTORY=false). To import them later:
+  node $DEST/import-transcripts.mjs --agent codex --dry-run"
 elif ! node -e 'process.exit(typeof fetch === "function" ? 0 : 1)' >/dev/null 2>&1; then
   IMPORT_NOTE="Past sessions aren't imported: that needs Node 18 or newer."
 elif [ -n "${TIMETRACK_API_KEY:-}" ]; then
@@ -362,7 +376,7 @@ else
   [ "$API" = "https://api.track.alfredo.re" ] || URL_LINE="
        export TIMETRACK_API_URL=$API"
   STEPS="Two more steps:
-  1. Put your API key (TimeTrack → Integrations) in your shell profile, e.g. ~/.zshrc:
+  1. Put your API key (TimeTrack → Integrations) in ~/.zshrc or ~/.bashrc (not ~/.zshenv):
        export TIMETRACK_API_KEY=tt_...$URL_LINE
   2. Open a new terminal, start codex and run /hooks: trust the TimeTrack
      hooks. Codex skips new hooks until you do.
