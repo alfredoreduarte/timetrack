@@ -7,6 +7,8 @@ export interface AppError extends Error {
   isOperational?: boolean;
   /** Machine-readable reason, e.g. "plan_limit" (sent as `code`). */
   code?: string;
+  /** Data that helps the client act on the error (sent as `details`). */
+  details?: Record<string, unknown>;
 }
 
 /**
@@ -90,6 +92,9 @@ export const errorHandler = (
     // Only codes we set ourselves (createError) — never library codes like Prisma's.
     ...((err as AppError).isOperational && typeof (err as AppError).code === "string" && statusCode < 500
       ? { code: (err as AppError).code }
+      : {}),
+    ...((err as AppError).isOperational && (err as AppError).details && statusCode < 500
+      ? { details: (err as AppError).details }
       : {}),
     ...(process.env.NODE_ENV === "development" && { stack: err.stack }),
   });

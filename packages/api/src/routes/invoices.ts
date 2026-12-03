@@ -1,6 +1,6 @@
 import express from "express";
 import { z } from "zod";
-import { asyncHandler } from "../middleware/errorHandler";
+import { asyncHandler, createError } from "../middleware/errorHandler";
 import { authenticate, AuthenticatedRequest, requireJwt } from "../middleware/auth";
 import { contextFromRequest } from "../services/context";
 import {
@@ -26,6 +26,8 @@ const createSchema = z
     number: z.string().max(200).nullable().optional(),
     memo: z.string().max(8_000).nullable().optional(),
     allowOverlap: z.boolean().optional(),
+    /** Start where earlier invoices that bill the start of the period stop. */
+    continue: z.boolean().optional(),
   })
   .strict();
 
@@ -58,8 +60,10 @@ router.use(authenticate);
  *     description: |
  *       The lines, totals and both addresses are copied when the invoice is
  *       issued: later edits never change it. 409 invoice_overlap when another
- *       invoice (not void) for the project covers part of the period, unless
- *       allowOverlap is true; 400 invoice_empty when nothing is billable.
+ *       invoice (not void) for the project covers part of the period; when
+ *       earlier invoices bill only its start, details.continueFrom says where
+ *       they stop and continue: true issues from there. allowOverlap: true
+ *       bills the overlap again. 400 invoice_empty when nothing is billable.
  *     tags: [Invoices]
  * /invoices/settings:
  *   get:
@@ -73,7 +77,7 @@ router.use(authenticate);
  *     summary: One invoice, as issued
  *     tags: [Invoices]
  *   patch:
- *     summary: Mark an invoice paid, issued again or void, or change its memo
+ *     summary: Mark an invoice paid, issued again or void, or (signed-in users only) change its memo
  *     tags: [Invoices]
  *   delete:
  *     summary: Delete an invoice (signed-in users only, not API keys; its number is never reused)
@@ -124,6 +128,12 @@ router.patch(
   "/:id",
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const input = updateSchema.parse(req.body);
+    // The memo is printed on an invoice that may already be with the client
+    // (payment terms, say): only a signed-in user changes it, not an agent's
+    // key. Marking paid or void stays open to agents.
+    if (input.memo !== undefined && req.authMethod !== "jwt") {
+      throw createError("Only you can change an issued invoice's memo, signed in to TimeTrack (not with an API key).", 403);
+    }
     res.json({ invoice: await updateInvoice(contextFromRequest(req), req.params.id, input) });
   })
 );

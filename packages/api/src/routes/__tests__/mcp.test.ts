@@ -216,7 +216,17 @@ describe("invoice tools", () => {
     const range = { projectId: acme.id, startDate: "2026-03-01", endDate: "2026-03-31", timezone: "America/Sao_Paulo" };
     const issued = await call(key.auth, "create_invoice", { ...range, dueDays: 30, memo: "Thanks!" });
     expect(issued.isError).toBe(false);
-    expect(issued.data.invoice).toMatchObject({ number: "INV-0001", projectName: "Acme", total: 240, currency: "USD", lines: 1 });
+    expect(issued.data.invoice).toMatchObject({
+      number: "INV-0001",
+      projectName: "Acme",
+      total: 240,
+      currency: "USD",
+      lines: 1,
+      periodStart: "2026-03-01",
+      periodEnd: "2026-03-31",
+      timezone: "America/Sao_Paulo",
+      aiUsage: null,
+    });
     expect(issued.data.url).toMatch(new RegExp(`/invoices/${issued.data.invoice.id}$`));
     const stored = await prisma.invoice.findUniqueOrThrow({ where: { id: issued.data.invoice.id } });
     // The period is local: São Paulo's March 1 starts at 03:00 UTC.
@@ -227,6 +237,9 @@ describe("invoice tools", () => {
     expect(again.isError).toBe(true);
     expect(again.text).toMatch(/INV-0001 already bills Acme/);
 
+    expect((await call(key.auth, "update_invoice", { invoiceId: issued.data.invoice.id, status: "paid", memo: "x" })).text).not.toMatch(
+      /memo/
+    );
     const paid = await call(key.auth, "update_invoice", { invoiceId: issued.data.invoice.id, status: "paid" });
     expect(paid.data.invoice.status).toBe("paid");
     const list = await call(key.auth, "list_invoices", {});

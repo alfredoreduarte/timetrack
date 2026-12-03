@@ -128,19 +128,80 @@ describe("POST /invoices", () => {
     expect((await issue(auth, { projectId: acme.id, ...WEEK })).status).toBe(201);
   });
 
-  it("continues where an earlier invoice for the start of the period stopped", async () => {
+  it("continues where an earlier invoice for the start of the period stopped, when asked to", async () => {
     const { auth, acme } = await seed();
     // "This week so far", issued Wednesday noon: Monday's 2 h ($200).
     const first = (await issue(auth, { projectId: acme.id, startDate: WEEK.startDate, endDate: "2026-03-04T12:00:00Z" })).body.invoice;
     expect(first.total).toBe(200);
-    // Then "last week": only Wednesday afternoon's 2 h is left to bill.
-    const rest = await issue(auth, { projectId: acme.id, ...WEEK });
+    // Then "last week": refused, saying where to continue from.
+    const refused = await issue(auth, { projectId: acme.id, ...WEEK });
+    expect(refused.status).toBe(409);
+    expect(refused.body.details).toEqual({ continueFrom: "2026-03-04T12:00:00.000Z" });
+    expect(refused.body.error).toMatch(/issue it from 2026-03-04 12:00 \(continue\)/);
+    // Continued: only Wednesday afternoon's 2 h is left to bill.
+    const rest = await issue(auth, { projectId: acme.id, ...WEEK, continue: true });
     expect(rest.status).toBe(201);
     expect(rest.body.invoice).toMatchObject({ periodStart: "2026-03-04T12:00:00.000Z", periodEnd: "2026-03-08T00:00:00.000Z", total: 200 });
     // Nothing left: refused, naming the cutoff with its time.
-    const again = await issue(auth, { projectId: acme.id, startDate: WEEK.startDate, endDate: "2026-03-04T12:00:00Z" });
+    const again = await issue(auth, { projectId: acme.id, startDate: WEEK.startDate, endDate: "2026-03-04T12:00:00Z", continue: true });
     expect(again.status).toBe(409);
     expect(again.body.error).toMatch(/INV-0001 already bills Acme for 2026-03-01 to 2026-03-04 12:00/);
+    expect(again.body.details).toBeUndefined();
+  });
+
+  it("refuses a continuation that would bill less than a minute", async () => {
+    const { user, auth } = await seed();
+    const p = await createProject(user.id, { name: "Short", hourlyRate: 100 });
+    await prisma.timeEntry.create({
+      data: { userId: user.id, projectId: p.id, startTime: new Date(D(2, 9)), endTime: new Date(D(2, 10)), duration: 3600, isRunning: false, hourlyRateSnapshot: 100 },
+    });
+    expect((await issue(auth, { projectId: p.id, startDate: WEEK.startDate, endDate: "2026-03-02T09:59:30Z" })).status).toBe(201);
+    const res = await issue(auth, { projectId: p.id, ...WEEK, continue: true });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/Less than a minute has been tracked for Short since 2026-03-02 09:59/);
+  });
+
+  it("continues after a chain of earlier invoices, and refuses a gap", async () => {
+    const { auth, acme } = await seed();
+    // Mon 9–11:30 ($200), Wed 14–16 ($200).
+    const a = await issue(auth, { projectId: acme.id, startDate: WEEK.startDate, endDate: "2026-03-02T10:00:00Z" });
+    const b = await issue(auth, { projectId: acme.id, startDate: WEEK.startDate, endDate: "2026-03-03T00:00:00Z", continue: true });
+    expect([a.body.invoice.total, b.body.invoice.total]).toEqual([100, 100]);
+    expect(b.body.invoice.periodStart).toBe("2026-03-02T10:00:00.000Z");
+    const c = await issue(auth, { projectId: acme.id, ...WEEK, continue: true });
+    expect(c.status).toBe(201);
+    expect(c.body.invoice).toMatchObject({ periodStart: "2026-03-03T00:00:00.000Z", total: 200 });
+    // An invoice in the middle of a period is no start to continue from.
+    const other = await createProject((await prisma.project.findUniqueOrThrow({ where: { id: acme.id } })).userId, { name: "Mid", hourlyRate: 100 });
+    await issue(auth, { projectId: other.id, startDate: "2026-03-03T00:00:00Z", endDate: "2026-03-04T00:00:00Z" }); // empty: 400, nothing stored
+    const midInvoice = await prisma.invoice.create({
+      data: {
+        userId: other.userId, projectId: other.id, sequence: 99, number: "MID-1", issueDate: "2026-03-05", periodStart: new Date("2026-03-03T00:00:00Z"),
+        periodEnd: new Date("2026-03-04T00:00:00Z"), timezone: "UTC", currency: "USD", projectName: "Mid", fromDetails: "x", billTo: "y",
+        lines: [], billedSeconds: 0, total: 0,
+      },
+    });
+    const gap = await issue(auth, { projectId: other.id, ...WEEK, continue: true });
+    expect(gap.status).toBe(409);
+    expect(gap.body.error).toMatch(/MID-1 already bills Mid/);
+    expect(midInvoice.id).toBeTruthy();
+  });
+
+  it("doesn't issue a second invoice for the minutes since, when a request for a period that ends now is repeated", async () => {
+    const { user, auth, acme } = await seed();
+    // A timer running for an hour in the current month.
+    const t = await api().post("/timers").set(auth).send({ description: "live", projectId: acme.id });
+    await prisma.timeEntry.updateMany({ where: { timerId: t.body.timer.id }, data: { startTime: new Date(Date.now() - 3600_000) } });
+    const monthStart = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1)).toISOString();
+    const nextMonth = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth() + 1, 1)).toISOString();
+    const body = { projectId: acme.id, startDate: monthStart, endDate: nextMonth };
+    expect((await issue(auth, body)).status).toBe(201);
+    expect((await issue(auth, body)).status).toBe(409);
+    const continued = await issue(auth, { ...body, continue: true });
+    // Seconds since the first one: nothing to bill yet.
+    expect(continued.status).toBe(400);
+    expect(continued.body.code).toBe("invoice_empty");
+    expect(await prisma.invoice.count({ where: { userId: user.id } })).toBe(1);
   });
 
   it("issues when an emoji falls on the cut of a long row", async () => {
@@ -340,6 +401,32 @@ describe("invoices, after issue", () => {
     expect((await api().patch(`/invoices/${first.id}`).set(auth).send({ status: "issued" })).status).toBe(200);
   });
 
+  it("continues default numbering after a default-format number typed ahead, even once it's deleted", async () => {
+    const { auth, acme, globex } = await seed();
+    const ahead = (await issue(auth, { projectId: acme.id, ...WEEK, number: "INV-0003" })).body.invoice;
+    expect((await api().delete(`/invoices/${ahead.id}`).set(auth)).status).toBe(204);
+    const next = (await issue(auth, { projectId: globex.id, ...WEEK })).body.invoice;
+    expect(next.number).toBe("INV-0004");
+  });
+
+  it("issues several invoices at once from one account without holding up the API", async () => {
+    const { user, auth } = await seed();
+    const projects = await Promise.all(
+      [1, 2, 3, 4].map(async (i) => {
+        const p = await createProject(user.id, { name: `P${i}`, hourlyRate: 100 });
+        await prisma.timeEntry.create({
+          data: { userId: user.id, projectId: p.id, startTime: new Date(D(2, 9)), endTime: new Date(D(2, 10)), duration: 3600, isRunning: false, hourlyRateSnapshot: 100 },
+        });
+        return p;
+      })
+    );
+    const started = Date.now();
+    const results = await Promise.all(projects.map((p) => issue(auth, { projectId: p.id, ...WEEK })));
+    expect(results.map((r) => r.status)).toEqual([201, 201, 201, 201]);
+    expect(new Set(results.map((r) => r.body.invoice.number)).size).toBe(4);
+    expect(Date.now() - started).toBeLessThan(5000);
+  });
+
   it("never gives a deleted invoice's number to the next one", async () => {
     const { auth, acme, globex } = await seed();
     await issue(auth, { projectId: acme.id, ...WEEK });
@@ -354,6 +441,10 @@ describe("invoices, after issue", () => {
     const { auth, key, acme } = await seed();
     const inv = (await issue(auth, { projectId: acme.id, ...WEEK })).body.invoice;
     expect((await api().patch(`/invoices/${inv.id}`).set(key.auth).send({ status: "paid" })).status).toBe(200);
+    const memo = await api().patch(`/invoices/${inv.id}`).set(key.auth).send({ memo: "Pay to IBAN XX00 SOMEONE ELSE" });
+    expect(memo.status).toBe(403);
+    expect((await api().get(`/invoices/${inv.id}`).set(auth)).body.invoice.notes).toBeNull();
+    expect((await api().patch(`/invoices/${inv.id}`).set(auth).send({ memo: "Thanks!" })).status).toBe(200);
     expect((await api().delete(`/invoices/${inv.id}`).set(key.auth)).status).toBe(403);
     const put = await api().put("/invoices/settings").set(key.auth).send({ invoiceDetails: "Pay to IBAN XX00 SOMEONE ELSE" });
     expect(put.status).toBe(403);
