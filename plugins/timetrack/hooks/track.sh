@@ -54,7 +54,8 @@ parse_node() {
 }
 parse_python() {
   command -v python3 >/dev/null 2>&1 || return 1
-  printf '%s' "$INPUT" | python3 -c '
+  # Isolated (-I): the session's directory never goes on python's path.
+  printf '%s' "$INPUT" | python3 -I -c '
 import json, sys
 j = json.load(sys.stdin)
 s = lambda v: v.replace("\r", " ").replace("\n", " ") if isinstance(v, str) else ""
