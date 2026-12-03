@@ -26,19 +26,18 @@ const PRESETS: Array<[Preset, string]> = [
  * month" must stop at the end of the month, not keep showing later work.
  */
 export function rangeFor(p: Preset, now = new Date()): { startDate: string; endDate: string } {
-  const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
   if (p === "this-month" || p === "last-month") {
     const offset = p === "last-month" ? 1 : 0;
     const start = new Date(now.getFullYear(), now.getMonth() - offset, 1);
     const end = new Date(now.getFullYear(), now.getMonth() - offset + 1, 1);
     return { startDate: start.toISOString(), endDate: end.toISOString() };
   }
-  const monday = midnight(now);
-  monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
-  const start = new Date(monday);
-  if (p === "last-week") start.setDate(start.getDate() - 7);
-  const end = new Date(start);
-  end.setDate(end.getDate() + 7);
+  // Each bound from its own date, so it's that day's real start: on a day
+  // whose midnight daylight saving skips (it starts at 01:00), stepping back
+  // from today's start would keep 01:00 and leave Monday's first hour out.
+  const back = ((now.getDay() + 6) % 7) + (p === "last-week" ? 7 : 0);
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - back);
+  const end = new Date(now.getFullYear(), now.getMonth(), now.getDate() - back + 7);
   return { startDate: start.toISOString(), endDate: end.toISOString() };
 }
 
