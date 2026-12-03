@@ -118,17 +118,19 @@ else
   API_DEFAULT=1
 fi
 API="${API%/}"
-# Whether config.toml defines a timetrack MCP server, however it's written:
-# a table ([mcp_servers.timetrack], quoted either way), an inline table
-# under [mcp_servers], or a dotted key. Used when codex can't be asked.
+# Whether config.toml may define a timetrack MCP server, however it's
+# written (tables, quoted keys, inline tables, dotted keys): it mentions
+# mcp_servers and has a key named timetrack. Used when codex can't be asked,
+# so it errs toward yes: a wrong yes costs a rerun with TIMETRACK_API_URL,
+# a wrong no would send your sessions to a guessed API. (A path that merely
+# contains timetrack, like a trusted project's, isn't a key.)
 config_has_timetrack_server() {
   [ -f "$CODEX_DIR/config.toml" ] || return 1
   awk '
     { sub(/#.*/, "") }
-    /^[[:space:]]*\[/ { inservers = ($0 ~ /^[[:space:]]*\[[[:space:]]*mcp_servers[[:space:]]*\][[:space:]]*$/) }
-    /mcp_servers[[:space:]]*\.[[:space:]]*["\047]?timetrack["\047]?[[:space:]]*[].=]/ { found = 1 }
-    inservers && /^[[:space:]]*["\047]?timetrack["\047]?[[:space:]]*[.=]/ { found = 1 }
-    END { exit found ? 0 : 1 }
+    /mcp_servers/ { servers = 1 }
+    /(^|[[:space:].{,])["\047]?timetrack["\047]?[[:space:]]*[].=]/ { key = 1 }
+    END { exit (servers && key) ? 0 : 1 }
   ' "$CODEX_DIR/config.toml" 2>/dev/null
 }
 # The hosted API is only a guess when there's a timetrack MCP server whose
