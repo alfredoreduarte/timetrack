@@ -499,9 +499,14 @@ elif [ -n "${TIMETRACK_API_KEY:-}" ]; then
   # hooks still imports, picking up sessions run before that (they weren't
   # tracked live: Codex skips untrusted hooks). Imports are keyed by
   # session, so that never counts a session twice.
+  # A lock older than an hour is from a run that died (the hook's rule).
+  find "$DEST/data" -maxdepth 1 -name import.lock -type d -mmin +60 -exec rmdir {} \; 2>/dev/null || true
   if [ -f "$DEST/data/installed-import" ]; then
     :
   elif mkdir "$DEST/data/import.lock" 2>/dev/null; then
+    # Released if this is interrupted (Ctrl-C), so the hook's import isn't
+    # held up for an hour.
+    trap 'rmdir "$DEST/data/import.lock" 2>/dev/null; exit 130' INT TERM HUP
     echo "Importing your last 30 days of Codex sessions into $API..."
     if TIMETRACK_API_URL="$API" node "$DEST/import-transcripts.mjs" --agent codex --days 30 --mark "$DEST/data/installed-import"; then
       IMPORT_NOTE=""
@@ -509,6 +514,9 @@ elif [ -n "${TIMETRACK_API_KEY:-}" ]; then
       IMPORT_NOTE="The import didn't finish; it runs again on your first Codex session after you trust the hooks."
     fi
     rmdir "$DEST/data/import.lock" 2>/dev/null || true
+    trap - INT TERM HUP
+  else
+    IMPORT_NOTE="An import is already running (a Codex session started one); it finishes in the background."
   fi
 fi
 

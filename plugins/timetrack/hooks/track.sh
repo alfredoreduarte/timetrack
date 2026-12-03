@@ -21,7 +21,8 @@ fi
 ORIG=$(pwd 2>/dev/null) || ORIG=""
 for v in CLAUDE_PLUGIN_DATA CLAUDE_CONFIG_DIR CODEX_HOME; do
   eval "p=\${$v:-}"
-  case "$p" in ''|/*) ;; *) [ -n "$ORIG" ] && eval "$v=\"\$ORIG/\$p\"" && export "$v" ;; esac
+  # (C:/... is absolute too: Git Bash on Windows passes paths that way.)
+  case "$p" in ''|/*|[A-Za-z]:/*|[A-Za-z]:\\*) ;; *) [ -n "$ORIG" ] && eval "$v=\"\$ORIG/\$p\"" && export "$v" ;; esac
 done
 # This script's folder, absolute; then everything runs from /, not the
 # session's folder: a version manager (asdf, mise) picks node or python3
@@ -201,7 +202,12 @@ if [ "$EVENT" = "SessionStart" ]; then
     else
       HOW="from a project: /timetrack:import in Claude Code"
     fi
-    printf '%s\n' "Past sessions weren't imported: Node 18 or newer didn't run outside your projects (with asdf, mise or volta, set a global version). Or import them $HOW" >"$DATA/import.log"
+    if command -v node >/dev/null 2>&1; then
+      WHY_NOT="Node 18 or newer didn't run outside your projects (with asdf, mise or volta, set a global version). Or import them $HOW"
+    else
+      WHY_NOT="that needs Node 18 or newer. Once it's installed, import them $HOW"
+    fi
+    printf '%s\n' "Past sessions weren't imported: $WHY_NOT" >"$DATA/import.log"
   elif [ -n "$DATA" ] && [ "$IMPORT" = "true" ] && [ -f "$SCRIPT" ] \
     && [ ! -f "$DATA/history-imported" ]; then
     mkdir -p "$DATA"
