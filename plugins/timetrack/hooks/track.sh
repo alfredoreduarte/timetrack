@@ -11,11 +11,17 @@
 # short timeout; heartbeats are fire-and-forget; always exits 0.
 AGENT="${1:-claude_code}"
 case "$AGENT" in claude_code|codex) ;; *) exit 0 ;; esac
+# This script's folder, absolute; then everything runs from /, not the
+# session's folder: a version manager (asdf, mise) picks node or python3
+# from the nearest .tool-versions, and a repo's could point at a program of
+# its own. Git is pointed at the session's folder explicitly (-C).
+HERE=$(cd "$(dirname "$0")" 2>/dev/null && pwd -P) || exit 0
+cd / || exit 0
 # Plugin options (set at install) win; plain env vars work for manual setups.
 # The Codex installer saves a self-hosted API's URL next to this script.
 SAVED_API=""
-if [ "$AGENT" = codex ] && [ -f "$(dirname "$0")/api-url" ]; then
-  IFS= read -r SAVED_API <"$(dirname "$0")/api-url" || true
+if [ "$AGENT" = codex ] && [ -f "$HERE/api-url" ]; then
+  IFS= read -r SAVED_API <"$HERE/api-url" || true
 fi
 API="${CLAUDE_PLUGIN_OPTION_API_URL:-${TIMETRACK_API_URL:-${SAVED_API:-https://api.track.alfredo.re}}}"
 API="${API%/}"
@@ -85,7 +91,7 @@ if [ -z "$EVENT" ] || [ -z "$SESSION" ] || [ -z "$FIELDS" ]; then exit 0; fi
 # a folder next to this script.
 DATA="${CLAUDE_PLUGIN_DATA:-}"
 if [ -z "$DATA" ] && [ "$AGENT" = codex ]; then
-  DATA="$(cd "$(dirname "$0")" 2>/dev/null && pwd)" && DATA="$DATA/data" || DATA=""
+  DATA="$HERE/data"
 fi
 SID=$(printf '%s' "$SESSION" | tr -cd 'A-Za-z0-9_-' | cut -c1-80)
 
@@ -154,10 +160,10 @@ if [ "$EVENT" = "SessionStart" ]; then
   # retried next session; the lock keeps parallel sessions from importing
   # twice (a lock older than an hour is from a dead run).
   if [ "$AGENT" = codex ]; then
-    SCRIPT="$(dirname "$0")/import-transcripts.mjs"
+    SCRIPT="$HERE/import-transcripts.mjs"
     IMPORT="${TIMETRACK_IMPORT_HISTORY:-true}"
   else
-    SCRIPT="$(dirname "$0")/../scripts/import-transcripts.mjs"
+    SCRIPT="$HERE/../scripts/import-transcripts.mjs"
     IMPORT="${CLAUDE_PLUGIN_OPTION_IMPORT_HISTORY:-true}"
   fi
   # The importer needs Node 18+ (fetch). An older node, or a version
