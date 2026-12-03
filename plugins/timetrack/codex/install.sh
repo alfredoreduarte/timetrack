@@ -145,14 +145,15 @@ API="$NORMALIZED"
 # that can't be read counts, and comments aren't stripped (a "#" can sit
 # inside a string before the key). A path that merely contains timetrack,
 # like a trusted project's, isn't a key.
-config_has_timetrack_server() {
-  [ -e "$CODEX_DIR/config.toml" ] || return 1
-  [ -r "$CODEX_DIR/config.toml" ] || return 0
+config_has_timetrack_server() { # [file, config.toml by default]
+  f="${1:-$CODEX_DIR/config.toml}"
+  [ -e "$f" ] || return 1
+  [ -r "$f" ] || return 0
   awk '
     /mcp_servers/ { servers = 1 }
     /(^|[[:space:].{,])["\047]?timetrack["\047]?[[:space:]]*[].=]/ { key = 1 }
     END { exit (servers && key) ? 0 : 1 }
-  ' "$CODEX_DIR/config.toml" 2>/dev/null
+  ' "$f" 2>/dev/null
 }
 # The hosted API is only a guess when there's a timetrack MCP server whose
 # API couldn't be read (codex couldn't be asked, or it doesn't say). Then
@@ -167,6 +168,17 @@ if [ -n "$API_DEFAULT" ]; then
     WHY=""
   fi
   [ -z "$WHY" ] || fail "$WHY. Run this again with TIMETRACK_API_URL set to that API (https://api.track.alfredo.re if it's the hosted one). Nothing was changed."
+fi
+# A Codex profile file ($CODEX_HOME/<name>.config.toml, layered on top by
+# codex -p <name>) can have its own timetrack server, which nothing above
+# reads. With no URL given or saved, that's a guess too.
+if [ -z "${TIMETRACK_API_URL:-}" ] && [ -z "$SAVED_API" ]; then
+  for f in "$CODEX_DIR"/*.config.toml; do
+    [ -e "$f" ] || continue
+    if config_has_timetrack_server "$f"; then
+      fail "Your Codex profile $(basename "$f" .config.toml) may have its own timetrack MCP server. Run this again with TIMETRACK_API_URL set to the API you use (https://api.track.alfredo.re if it's the hosted one). Nothing was changed."
+    fi
+  done
 fi
 
 # 1. Download the hook script and the history importer it runs on the first
