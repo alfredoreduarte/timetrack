@@ -225,6 +225,10 @@ const ours = {
   PreToolUse: handler({ async: true }),
   PostToolUse: handler({ async: true }),
   Stop: handler({ async: true }),
+  // A subagent finishing (Codex sends SubagentStop, not Stop) and a
+  // compaction are activity too, as in the Claude Code plugin.
+  SubagentStop: handler({ async: true }),
+  PreCompact: handler({ async: true }),
   SessionEnd: handler({ timeout: 3 }),
 };
 const isOurs = (h) => isObject(h) && typeof h.command === "string" && h.command.includes("timetrack/track.sh");
@@ -296,6 +300,8 @@ ours = {
     "PreToolUse": handler(**{"async": True}),
     "PostToolUse": handler(**{"async": True}),
     "Stop": handler(**{"async": True}),
+    "SubagentStop": handler(**{"async": True}),
+    "PreCompact": handler(**{"async": True}),
     "SessionEnd": handler(timeout=3),
 }
 def is_ours(h):
