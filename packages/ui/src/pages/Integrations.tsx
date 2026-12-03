@@ -154,7 +154,7 @@ const Integrations: React.FC = () => {
           <li className="card p-5 space-y-3">
             <h2 className="font-semibold text-gray-900">2. Install the Codex hooks</h2>
             <p className="text-sm text-gray-600">
-              Add your key to your shell profile (<code>~/.zshrc</code> or <code>~/.bashrc</code>) and open a new terminal:
+              Add your key to <code>~/.zshrc</code> or <code>~/.bashrc</code> (not <code>~/.zshenv</code>) and open a new terminal:
             </p>
             <Snippet code={codexEnv} label="Shell profile lines" />
             <p className="text-sm text-gray-600">Then run this in that terminal:</p>
