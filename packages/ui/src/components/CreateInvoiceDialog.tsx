@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useDispatch } from "react-redux";
 import api from "../services/api";
@@ -15,9 +15,15 @@ const DUE_OPTIONS: Array<[number, string]> = [
 ];
 
 const failure = (e: unknown) => {
-  const data = (e as { response?: { data?: { error?: string; code?: string; details?: { continueFrom?: string } } } })?.response
-    ?.data;
-  return { message: data?.error || "Something went wrong", code: data?.code, continueFrom: data?.details?.continueFrom };
+  const data = (
+    e as { response?: { data?: { error?: string; code?: string; details?: { continueFrom?: string; unratedSeconds?: number } } } }
+  )?.response?.data;
+  return {
+    message: data?.error || "Something went wrong",
+    code: data?.code,
+    continueFrom: data?.details?.continueFrom,
+    unratedSeconds: data?.details?.unratedSeconds,
+  };
 };
 
 const whenLabel = (iso: string) =>
@@ -45,14 +51,19 @@ const CreateInvoiceDialog: React.FC<{
   const [dueDays, setDueDays] = useState(14);
   const [number, setNumber] = useState("");
   const [memo, setMemo] = useState("");
-  const [error, setError] = useState<{ message: string; code?: string; continueFrom?: string } | null>(null);
+  const [error, setError] = useState<ReturnType<typeof failure> | null>(null);
+  // What the user already chose (continue, bill the overlap, bill unrated
+  // hours at $0): kept for the next try.
+  const [chosen, setChosen] = useState<{ allowOverlap?: boolean; continue?: boolean; allowUnrated?: boolean }>({});
+  // Typed before the saved details arrived: theirs wins.
+  const fromEdited = useRef(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     api.invoices.settings().then(
       (s) => {
         setSettings(s);
-        setFrom(s.invoiceDetails ?? "");
+        if (!fromEdited.current) setFrom(s.invoiceDetails ?? "");
       },
       () => undefined
     );
@@ -62,10 +73,13 @@ const CreateInvoiceDialog: React.FC<{
     setProject(id);
     setBillTo(projects.find((p) => p.id === id)?.billTo ?? "");
     setError(null);
+    setChosen({});
   };
 
-  const issue = async (how: { allowOverlap?: boolean; continue?: boolean } = {}) => {
+  const issue = async (more: { allowOverlap?: boolean; continue?: boolean; allowUnrated?: boolean } = {}) => {
     if (!current) return;
+    const how = { ...chosen, ...more };
+    setChosen(how);
     setBusy(true);
     setError(null);
     try {
@@ -74,7 +88,9 @@ const CreateInvoiceDialog: React.FC<{
         await api.projects.updateProject(current.id, { billTo: billTo.trim() ? billTo : null });
         dispatch(fetchProjects());
       }
-      if (settings && from.trim() !== (settings.invoiceDetails ?? "")) {
+      // Saved when changed, or when typed while the saved details never
+      // loaded: the invoice must say what the dialog showed.
+      if (settings ? from.trim() !== (settings.invoiceDetails ?? "") : fromEdited.current) {
         setSettings(await api.invoices.saveSettings({ invoiceDetails: from.trim() ? from : null }));
       }
       const invoice = await api.invoices.create({
@@ -87,6 +103,7 @@ const CreateInvoiceDialog: React.FC<{
         memo: memo.trim() ? memo : null,
         allowOverlap: how.allowOverlap ?? false,
         ...(how.continue ? { continue: true } : {}),
+        ...(how.allowUnrated ? { allowUnrated: true } : {}),
       });
       navigate(`/invoices/${invoice.id}`);
     } catch (e) {
@@ -137,7 +154,10 @@ const CreateInvoiceDialog: React.FC<{
           <textarea
             className="input-field mt-1 min-h-[5rem]"
             value={from}
-            onChange={(e) => setFrom(e.target.value)}
+            onChange={(e) => {
+              fromEdited.current = true;
+              setFrom(e.target.value);
+            }}
             placeholder={settings?.fallbackDetails ?? "Your name or business, address, tax id, how to pay you"}
           />
         </label>
@@ -176,6 +196,11 @@ const CreateInvoiceDialog: React.FC<{
             <p>
               {error.message} {error.code === "plan_limit" && <Link to="/billing" className="underline">See plans</Link>}
             </p>
+            {error.code === "invoice_unrated" && (
+              <button className="btn-secondary" disabled={busy} onClick={() => issue({ allowUnrated: true })}>
+                Issue with those hours at $0
+              </button>
+            )}
             {error.code === "invoice_overlap" && (
               <div className="flex flex-wrap gap-2">
                 {error.continueFrom && (

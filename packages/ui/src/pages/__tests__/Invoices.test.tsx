@@ -292,6 +292,64 @@ describe("CreateInvoiceDialog", () => {
     expect(screen.queryByText(/isn't on invoices yet/)).not.toBeInTheDocument();
   });
 
+  it("offers to bill hours without a rate at $0, keeping an earlier choice to continue", async () => {
+    const bodies: Array<Record<string, unknown>> = [];
+    server.use(
+      http.post(apiPath("/invoices"), async ({ request }) => {
+        const body = (await request.json()) as Record<string, unknown>;
+        bodies.push(body);
+        if (!body.continue) {
+          return HttpResponse.json(
+            { error: "INV-0006 already bills Acme…", code: "invoice_overlap", details: { continueFrom: "2026-03-15T15:00:00.000Z" } },
+            { status: 409 }
+          );
+        }
+        if (!body.allowUnrated) {
+          return HttpResponse.json(
+            { error: "2 h in this period were tracked without a rate…", code: "invoice_unrated", details: { unratedSeconds: 7200 } },
+            { status: 409 }
+          );
+        }
+        return HttpResponse.json({ invoice }, { status: 201 });
+      })
+    );
+    renderDialog("p1");
+    fireEvent.click(screen.getByRole("button", { name: "Issue invoice" }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Bill from / }));
+    fireEvent.click(await screen.findByRole("button", { name: "Issue with those hours at $0" }));
+    expect(await screen.findByText("Opened invoice")).toBeInTheDocument();
+    expect(bodies.map((b) => [b.continue ?? false, b.allowUnrated ?? false])).toEqual([
+      [false, false],
+      [true, false],
+      [true, true],
+    ]);
+  });
+
+  it("keeps what you typed in From when the saved details arrive late, and saves it if they never do", async () => {
+    let release: () => void = () => undefined;
+    const late = new Promise<void>((r) => (release = r));
+    let saved: unknown = null;
+    server.use(
+      http.get(apiPath("/invoices/settings"), async () => {
+        await late;
+        return HttpResponse.json({ error: "down" }, { status: 500 });
+      }),
+      http.put(apiPath("/invoices/settings"), async ({ request }) => {
+        saved = await request.json();
+        return HttpResponse.json({ ...settings, invoiceDetails: "Typed LLC" });
+      }),
+      http.post(apiPath("/invoices"), () => HttpResponse.json({ invoice }, { status: 201 }))
+    );
+    renderDialog("p1");
+    fireEvent.change(screen.getByLabelText("From (you)"), { target: { value: "Typed LLC" } });
+    release();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.getByLabelText("From (you)")).toHaveValue("Typed LLC");
+    fireEvent.click(screen.getByRole("button", { name: "Issue invoice" }));
+    expect(await screen.findByText("Opened invoice")).toBeInTheDocument();
+    expect(saved).toEqual({ invoiceDetails: "Typed LLC" });
+  });
+
   it("points to the plans when invoices aren't in the plan", async () => {
     server.use(
       http.post(apiPath("/invoices"), () =>

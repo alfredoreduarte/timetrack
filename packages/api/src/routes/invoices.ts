@@ -28,6 +28,8 @@ const createSchema = z
     allowOverlap: z.boolean().optional(),
     /** Start where earlier invoices that bill the start of the period stop. */
     continue: z.boolean().optional(),
+    /** Issue even though some of the time has no rate (billed at $0). */
+    allowUnrated: z.boolean().optional(),
   })
   .strict();
 

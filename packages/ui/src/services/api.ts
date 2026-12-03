@@ -610,6 +610,7 @@ class APIClient {
       memo?: string | null;
       allowOverlap?: boolean;
       continue?: boolean;
+      allowUnrated?: boolean;
     }) => (await this.request<{ invoice: Invoice }>("POST", "/invoices", data)).invoice,
     update: async (id: string, data: { status?: InvoiceStatus; memo?: string | null; allowOverlap?: boolean }) =>
       (await this.request<{ invoice: Invoice }>("PATCH", `/invoices/${encodeURIComponent(id)}`, data)).invoice,

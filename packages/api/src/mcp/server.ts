@@ -691,6 +691,7 @@ export function buildMcpServer(ctx: ServiceContext): McpServer {
           .describe("Shown on the invoice, e.g. thanks or a PO number"),
         allowOverlap: z.boolean().optional().describe("Bill again time an earlier invoice already covers; only when the user asks"),
         continue: z.boolean().optional().describe("Start where earlier invoices that bill the start of the period stop"),
+        allowUnrated: z.boolean().optional().describe("Bill hours that have no rate at $0; only when the user agrees"),
       },
     },
     (args) =>
