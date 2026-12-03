@@ -243,39 +243,6 @@ describe("POST /invoices", () => {
     expect(res.body.invoice.lines[0].description).toBe("Design");
   });
 
-  it("bills a session's AI cost once across an invoice and its continuation, however the cost grows", async () => {
-    const { auth, acme, timerA } = await seed();
-    await api().put(`/projects/${acme.id}`).set(auth).send({ includeAiCosts: true });
-    const usage = (inputTokens: number) =>
-      api().post(`/timers/${timerA}/usage`).set(auth).send({ usage: { "claude-opus-5-5": { inputTokens, outputTokens: 0 } } });
-    await usage(3_000_000); // $12 so far
-    // Agent A runs 9:00–10:30; the first invoice covers 1 h of its 1.5 h: $8.
-    const first = (await issue(auth, { projectId: acme.id, startDate: WEEK.startDate, endDate: "2026-03-02T10:00:00Z" })).body.invoice;
-    expect(first.aiUsage).toMatchObject({ sessions: 1, amount: 8, included: true });
-    expect(first.total).toBe(100 + 8);
-    // The session's reported cost grows to $18 afterwards.
-    await usage(4_500_000);
-    const rest = (await issue(auth, { projectId: acme.id, ...WEEK, continue: true })).body.invoice;
-    // $18 in all: $8 already billed, $10 now (not 18 × 30/90 = $6).
-    expect(rest.aiUsage).toMatchObject({ sessions: 1, amount: 10 });
-    expect(first.aiUsage.amount + rest.aiUsage.amount).toBe(18);
-    // Voiding the first invoice: a new one bills its share again.
-    await api().patch(`/invoices/${first.id}`).set(auth).send({ status: "void" });
-    const again = (await issue(auth, { projectId: acme.id, startDate: WEEK.startDate, endDate: "2026-03-02T10:00:00Z" })).body.invoice;
-    // $18 billed through Mar 8, less the continuation's $10.
-    expect(again.aiUsage.amount).toBe(8);
-  });
-
-  it("bills AI cost reported only after an invoice on the next one", async () => {
-    const { auth, acme, timerA } = await seed();
-    await api().put(`/projects/${acme.id}`).set(auth).send({ includeAiCosts: true });
-    const first = (await issue(auth, { projectId: acme.id, startDate: WEEK.startDate, endDate: "2026-03-02T10:00:00Z" })).body.invoice;
-    expect(first.aiUsage).toBeNull();
-    await api().post(`/timers/${timerA}/usage`).set(auth).send({ usage: { "claude-opus-5-5": { inputTokens: 3_000_000 } } }); // $12
-    const rest = (await issue(auth, { projectId: acme.id, ...WEEK, continue: true })).body.invoice;
-    expect(rest.aiUsage).toMatchObject({ amount: 12 });
-  });
-
   it("ends an invoice at the last activity of an agent session that may be idle", async () => {
     const { user, key, acme } = await seed();
     await prisma.project.update({ where: { id: acme.id }, data: { repoPatterns: ["/Users/dev/acme"] } });
@@ -300,20 +267,6 @@ describe("POST /invoices", () => {
     expect(res.status).toBe(409);
     expect(res.body.error).toMatch(/^INV-0001 already bills Acme/);
     expect(res.body.details).toEqual({ continueFrom: "2026-03-05T00:00:00.000Z" });
-  });
-
-  it("bills AI usage in USD alongside a non-USD total, as the disclosure says", async () => {
-    const { user, auth, acme, timerA } = await seed();
-    await prisma.user.update({ where: { id: user.id }, data: { currency: "EUR" } });
-    await api().put(`/projects/${acme.id}`).set(auth).send({ includeAiCosts: true, aiCostMarkupPercent: 10 });
-    await api()
-      .post(`/timers/${timerA}/usage`)
-      .set(auth)
-      .send({ usage: { "claude-opus-5-5": { inputTokens: 1_000_000, outputTokens: 500_000 } } }); // $14 + 10%
-    const inv = (await issue(auth, { projectId: acme.id, ...WEEK })).body.invoice;
-    expect(inv).toMatchObject({ currency: "EUR", total: 400, aiUsage: { sessions: 1, amount: 15.4, currency: "USD", included: false } });
-    expect(inv.aiUsage.timers).toEqual({ [timerA]: 1540 });
-    expect(inv.disclosure.join(" ")).toMatch(/priced in USD and is not included in the EUR total/);
   });
 
   it("explains a period with time but no rate", async () => {
@@ -401,18 +354,22 @@ describe("POST /invoices", () => {
     expect(audit).toMatchObject({ action: "create", actorType: "api_key", actorId: key.id });
   });
 
-  it("puts AI usage the project passes through on its own row of the total", async () => {
+  it("bills time only, and leaves the AI usage a project passes through to its timesheet", async () => {
     const { auth, acme, timerA } = await seed();
     await api().put(`/projects/${acme.id}`).set(auth).send({ includeAiCosts: true, aiCostMarkupPercent: 10 });
     await api()
       .post(`/timers/${timerA}/usage`)
       .set(auth)
-      .send({ usage: { "claude-opus-5-5": { inputTokens: 1_000_000, outputTokens: 500_000 } } }); // $4 + $10
+      .send({ usage: { "claude-opus-5-5": { inputTokens: 1_000_000, outputTokens: 500_000 } } }); // $14 + 10%
+    const sheet = (await api().get(`/reports/timesheet?startDate=${WEEK.startDate}&endDate=${WEEK.endDate}&projectId=${acme.id}`).set(auth)).body
+      .timesheet.projects[0];
+    expect(sheet.totals.amount).toBeCloseTo(415.4);
     const inv = (await issue(auth, { projectId: acme.id, ...WEEK })).body.invoice;
-    expect(inv.aiUsage).toEqual({ sessions: 1, amount: 15.4, currency: "USD", included: true, timers: { [timerA]: 1540 } });
-    expect(inv.total).toBeCloseTo(415.4);
-    const rows = inv.lines.reduce((s: number, l: { amount: number }) => s + l.amount, 0);
-    expect(rows + inv.aiUsage.amount).toBeCloseTo(inv.total);
+    expect(inv.total).toBe(400);
+    expect(inv).not.toHaveProperty("aiUsage");
+    expect(inv.lines.reduce((sum: number, l: { amount: number }) => sum + l.amount, 0)).toBe(400);
+    expect(inv.disclosure.join(" ")).not.toMatch(/AI usage/);
+    expect(inv.disclosure.join(" ")).toMatch(/overlapping time is billed once/);
   });
 });
 
@@ -471,6 +428,14 @@ describe("invoices, after issue", () => {
     expect((await api().delete(`/invoices/${ahead.id}`).set(auth)).status).toBe(204);
     const next = (await issue(auth, { projectId: globex.id, ...WEEK })).body.invoice;
     expect(next.number).toBe("INV-0004");
+  });
+
+  it("doesn't let a far-off typed number move default numbering", async () => {
+    const { auth, acme, globex } = await seed();
+    const typo = (await issue(auth, { projectId: acme.id, ...WEEK, number: "INV-999999999" })).body.invoice;
+    expect((await api().delete(`/invoices/${typo.id}`).set(auth)).status).toBe(204);
+    expect((await api().get("/invoices/settings").set(auth)).body.nextNumber).toBe("INV-0002");
+    expect((await issue(auth, { projectId: globex.id, ...WEEK })).body.invoice.number).toBe("INV-0002");
   });
 
   it("issues several invoices at once from one account without holding up the API", async () => {

@@ -9,7 +9,7 @@ const PRO_FEATURES = [
   "Full history in timesheets and imports",
   "Client share links",
   "Numbered invoices from your timesheet (print or PDF)",
-  "AI usage cost lines on invoices",
+  "AI usage cost lines on timesheets",
   "Billing policies per client",
 ];
 

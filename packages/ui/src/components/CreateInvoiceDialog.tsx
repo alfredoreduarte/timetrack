@@ -117,6 +117,12 @@ const CreateInvoiceDialog: React.FC<{
             ))}
           </select>
         </label>
+        {current?.includeAiCosts && (
+          <p className="text-sm rounded-lg bg-amber-50 text-amber-900 px-3 py-2">
+            Invoices bill time. The AI usage this client's timesheet passes through isn't on invoices yet: send it with the
+            timesheet's share link.
+          </p>
+        )}
         <label className="block text-sm">
           <span className="text-gray-700">Bill to</span>
           <textarea
