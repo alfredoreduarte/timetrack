@@ -35,6 +35,13 @@ Claude Code asks for your **TimeTrack API key** — create one in TimeTrack unde
   `/config` to skip). If that fails (offline, say), it retries next session.
   Re-imports never touch sessions that were tracked live or that you edited.
 
+The hook runs `jq` (or `node`, or `python3`) and the importer runs `node`
+from outside your project, so a project's `.tool-versions` can't swap in a
+program of its own. With asdf, mise or volta, that means a global version:
+without one (and without `jq` on your PATH) the hook can't read sessions, and
+the import needs Node 18+ that way. `/timetrack:import` imports from a
+project instead.
+
 The `timetrack` MCP server lets Claude manage time for you: pause or resume
 timers, fix or backfill past entries, log notes for the client, and build
 timesheets.

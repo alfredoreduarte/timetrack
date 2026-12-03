@@ -171,7 +171,13 @@ if [ "$EVENT" = "SessionStart" ]; then
   # 30 days of history, so it isn't started at all.
   if [ -n "$DATA" ] && [ "$IMPORT" = "true" ] && [ -f "$SCRIPT" ] \
     && [ ! -f "$DATA/history-imported" ] \
-    && node -e 'process.exit(typeof fetch === "function" ? 0 : 1)' >/dev/null 2>&1; then
+    && ! node -e 'process.exit(typeof fetch === "function" ? 0 : 1)' >/dev/null 2>&1; then
+    # Said where the import's own log goes. This runs from /, so a version
+    # manager (asdf, mise, volta) needs a global Node version here.
+    mkdir -p "$DATA"
+    printf '%s\n' "Past sessions weren't imported: Node 18 or newer didn't run outside your projects (with asdf, mise or volta, set a global version). Or import them from a project: /timetrack:import in Claude Code, or node '$SCRIPT' --agent $AGENT" >"$DATA/import.log"
+  elif [ -n "$DATA" ] && [ "$IMPORT" = "true" ] && [ -f "$SCRIPT" ] \
+    && [ ! -f "$DATA/history-imported" ]; then
     mkdir -p "$DATA"
     find "$DATA" -maxdepth 1 -name import.lock -type d -mmin +60 -exec rmdir {} \; 2>/dev/null
     if mkdir "$DATA/import.lock" 2>/dev/null; then
