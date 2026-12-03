@@ -472,10 +472,13 @@ if [ -f "$DEST/data/history-imported" ]; then
 else
   IMPORT_NOTE="Your last 30 days of Codex sessions are imported on the first session after that."
 fi
-if [ "${TIMETRACK_IMPORT_HISTORY:-true}" != "true" ]; then
+# Off only when it says so (false, 0, no or off, any case).
+IMPORT_OFF=""
+case "${TIMETRACK_IMPORT_HISTORY:-true}" in [Ff][Aa][Ll][Ss][Ee] | 0 | [Nn][Oo] | [Oo][Ff][Ff]) IMPORT_OFF=1 ;; esac
+if [ -n "$IMPORT_OFF" ]; then
   # Saved where the hook and later runs look, so neither imports.
   : >"$DEST/data/history-imported"
-  IMPORT_NOTE="Past sessions aren't imported (TIMETRACK_IMPORT_HISTORY=false). To import them later
+  IMPORT_NOTE="Past sessions aren't imported (TIMETRACK_IMPORT_HISTORY=$TIMETRACK_IMPORT_HISTORY). To import them later
 (add --dry-run to preview):
   $IMPORT_CMD"
 elif [ -f "$DEST/data/history-imported" ]; then

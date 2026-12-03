@@ -187,6 +187,9 @@ if [ "$EVENT" = "SessionStart" ]; then
     SCRIPT="$HERE/../scripts/import-transcripts.mjs"
     IMPORT="${CLAUDE_PLUGIN_OPTION_IMPORT_HISTORY:-true}"
   fi
+  # Off only when it says so (false, 0, no or off, any case): 1, yes or TRUE
+  # keep the default.
+  case "$IMPORT" in [Ff][Aa][Ll][Ss][Ee] | 0 | [Nn][Oo] | [Oo][Ff][Ff]) IMPORT=false ;; *) IMPORT=true ;; esac
   # The importer needs Node 18+ (fetch). An older node, or a version
   # manager's shim that can't run, would fail every session after reading
   # 30 days of history, so it isn't started at all.
