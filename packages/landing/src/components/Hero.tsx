@@ -19,8 +19,10 @@ const macLabel = (data.macLabel as string) || "Download for macOS";
 export const appUrl = (import.meta.env.VITE_APP_URL || "").replace(/\/$/, "");
 
 const Hero: React.FC = () => {
+  // Two columns only from 1440px, where the left one (768px) fits the
+  // install command on one line; below that the demo goes underneath.
   return (
-    <header className="min-h-screen grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(0,30rem)] items-center gap-12 xl:gap-16 px-6 md:px-16 py-16 relative overflow-hidden">
+    <header className="min-h-screen grid grid-cols-1 min-[1440px]:grid-cols-[minmax(0,1fr)_minmax(0,30rem)] content-center items-center gap-12 min-[1440px]:gap-16 px-6 md:px-16 py-16 relative overflow-hidden">
       <div className="flex flex-col min-w-0">
         <img
           src="/trackricon.png"
@@ -60,7 +62,7 @@ const Hero: React.FC = () => {
           </a>
         </div>
         {installCommand && (
-          <pre className="mt-10 max-w-full overflow-x-auto text-sm md:text-base bg-black/40 border border-neon-purple/40 rounded-md px-4 py-3 text-neon-green">
+          <pre className="mt-10 max-w-full whitespace-pre-wrap break-words text-sm md:text-base bg-black/40 border border-neon-purple/40 rounded-md px-4 py-3 text-neon-green">
             <code>$ {installCommand}</code>
           </pre>
         )}
