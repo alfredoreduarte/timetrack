@@ -44,7 +44,8 @@ describe("S6 review fixes", () => {
       // The day before, the same week.
       expect(rangeFor("this-week", new Date("2026-09-05T15:00:00Z")).startDate).toBe("2026-08-31T04:00:00.000Z");
     } finally {
-      process.env.TZ = tz;
+      if (tz === undefined) delete process.env.TZ;
+      else process.env.TZ = tz;
     }
   });
 

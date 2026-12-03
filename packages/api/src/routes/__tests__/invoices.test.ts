@@ -92,6 +92,19 @@ describe("invoiceLines", () => {
 });
 
 describe("POST /invoices", () => {
+  it("refuses a number with invisible or control characters, so no two numbers look the same", async () => {
+    const { auth, acme, globex } = await seed();
+    expect((await issue(auth, { projectId: acme.id, ...WEEK, number: "INV-0001" })).status).toBe(201);
+    for (const number of ["INV-0001\u200b", "INV-\u20600001", "INV\u0001-9", "INV-\u202e1000"]) {
+      const res = await issue(auth, { projectId: globex.id, ...WEEK, number });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toMatch(/letters, digits, punctuation/);
+    }
+    // Compatibility forms count as the same number.
+    expect((await issue(auth, { projectId: globex.id, ...WEEK, number: "ＩＮＶ-0001" })).status).toBe(409);
+    expect((await issue(auth, { projectId: globex.id, ...WEEK, number: "Acme 2026/7 · é" })).status).toBe(201);
+  });
+
   it("issues an invoice: rows per day and rate, the timesheet's total, the next number, due in 14 days", async () => {
     const { user, auth, acme } = await seed();
     const res = await issue(auth, { projectId: acme.id, ...WEEK });
