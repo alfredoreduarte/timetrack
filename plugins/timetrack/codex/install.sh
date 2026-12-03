@@ -481,7 +481,15 @@ if [ "${TIMETRACK_IMPORT_HISTORY:-true}" != "true" ]; then
 elif [ -f "$DEST/data/history-imported" ]; then
   :
 elif ! node -e 'process.exit(typeof fetch === "function" ? 0 : 1)' >/dev/null 2>&1; then
-  IMPORT_NOTE="Past sessions aren't imported: that needs Node 18 or newer."
+  # Run from /: a version manager's node with no global version fails here
+  # whatever's installed, so say which it is.
+  if [ -z "$NODE_OK" ]; then
+    IMPORT_NOTE="Past sessions weren't imported: node didn't run outside your projects (with asdf, mise or volta, set a global version). To import them:
+  $IMPORT_CMD"
+  else
+    IMPORT_NOTE="Past sessions weren't imported: that needs Node 18 or newer. To import them later:
+  $IMPORT_CMD"
+  fi
 elif [ -n "${TIMETRACK_API_KEY:-}" ]; then
   mkdir -p "$DEST/data"
   # Its own marker, not the hook's: the first session after you trust the
