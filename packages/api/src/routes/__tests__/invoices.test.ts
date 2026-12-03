@@ -269,6 +269,24 @@ describe("POST /invoices", () => {
     expect(res.body.details).toEqual({ continueFrom: "2026-03-05T00:00:00.000Z" });
   });
 
+  it("refuses a rateless period even when the project passes AI usage through", async () => {
+    const { user, auth } = await seed();
+    await prisma.user.update({ where: { id: user.id }, data: { defaultHourlyRate: null } });
+    const p = await createProject(user.id, { name: "Rateless", hourlyRate: null, includeAiCosts: true });
+    const t = await api().post("/timers").set(auth).send({ description: "x", projectId: p.id });
+    await prisma.timeEntry.updateMany({
+      where: { timerId: t.body.timer.id },
+      data: { startTime: new Date(D(2, 9)), endTime: new Date(D(2, 10)), isRunning: false, duration: 3600 },
+    });
+    await prisma.timer.update({ where: { id: t.body.timer.id }, data: { status: "stopped" } });
+    await api().post(`/timers/${t.body.timer.id}/usage`).set(auth).send({ usage: { "claude-opus-5-5": { inputTokens: 1_000_000 } } });
+    const res = await issue(auth, { projectId: p.id, ...WEEK });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe("invoice_no_rate");
+    expect(await prisma.invoice.count({ where: { userId: user.id } })).toBe(0);
+    expect((await api().get("/invoices/settings").set(auth)).body.nextNumber).toBe("INV-0001");
+  });
+
   it("explains a period with time but no rate", async () => {
     const { user, auth } = await seed();
     await prisma.user.update({ where: { id: user.id }, data: { defaultHourlyRate: null } });
