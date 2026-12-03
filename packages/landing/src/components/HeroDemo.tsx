@@ -25,6 +25,8 @@ const SESSIONS: Session[] = [
 /** Wall-clock time covered by at least one of them: what's billed. */
 const BILLED_SECONDS = 5050;
 const RATE = 150;
+/** How long the clocks tick before holding still. */
+const DEMO_SECONDS = 90;
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const clock = (s: number) => `${Math.floor(s / 3600)}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`;
@@ -33,9 +35,16 @@ const money = (n: number) => `$${n.toFixed(2)}`;
 const HeroDemo: React.FC = () => {
   const [elapsed, setElapsed] = useState(0);
 
+  // The clocks run for a minute and a half, then hold (a page left open
+  // doesn't tick forever), and not at all with reduced motion.
   useEffect(() => {
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
     const start = Date.now();
-    const id = window.setInterval(() => setElapsed(Math.floor((Date.now() - start) / 1000)), 1000);
+    const id = window.setInterval(() => {
+      const s = Math.floor((Date.now() - start) / 1000);
+      setElapsed(Math.min(s, DEMO_SECONDS));
+      if (s >= DEMO_SECONDS) window.clearInterval(id);
+    }, 1000);
     return () => window.clearInterval(id);
   }, []);
 

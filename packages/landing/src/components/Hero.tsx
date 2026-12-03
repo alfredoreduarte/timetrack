@@ -62,8 +62,18 @@ const Hero: React.FC = () => {
           </a>
         </div>
         {installCommand && (
-          <pre className="mt-10 max-w-full whitespace-pre-wrap break-words text-sm md:text-base bg-black/40 border border-neon-purple/40 rounded-md px-4 py-3 text-neon-green">
-            <code>$ {installCommand}</code>
+          <pre className="mt-10 max-w-full overflow-x-auto whitespace-pre-wrap text-sm md:text-base bg-black/40 border border-neon-purple/40 rounded-md px-4 py-3 text-neon-green">
+            {/* Wraps only at spaces: a break after a hyphen would show
+                "--" and "marketplace" as two arguments. The text (and what
+                gets copied) is the command as is. */}
+            <code>
+              {`$ ${installCommand}`.split(" ").map((word, i) => (
+                <React.Fragment key={i}>
+                  {i > 0 && " "}
+                  <span className="whitespace-nowrap">{word}</span>
+                </React.Fragment>
+              ))}
+            </code>
           </pre>
         )}
         <div className="mt-6 flex flex-wrap gap-x-6 gap-y-3 text-sm">
