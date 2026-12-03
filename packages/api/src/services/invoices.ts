@@ -37,6 +37,19 @@ export interface InvoiceLine {
 export const invoiceUrl = (id: string) =>
   `${(process.env.APPLICATION_URL || "http://localhost:3010").replace(/\/$/, "")}/invoices/${encodeURIComponent(id)}`;
 
+/** At most this many rows on one invoice (a row is a day at one rate). */
+const MAX_INVOICE_LINES = 1_000;
+
+/** The form numbers are compared in: look-alikes (full-width, ligatures, Nº/No) are one number. */
+export const numberKey = (number: string) => number.normalize("NFKC");
+/**
+ * Letters (with their marks: Devanagari, Thai), digits, punctuation, symbols
+ * and spaces; never an invisible character (default-ignorable code points,
+ * the Braille blank) that would make two numbers print alike.
+ */
+const printable = (s: string) =>
+  /^(?:(?![\p{Default_Ignorable_Code_Point}\u2800\u{1D159}])[\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}])+$/u.test(s);
+
 /** INV-0007: the default number for the 7th invoice. */
 export const defaultInvoiceNumber = (sequence: number) => `INV-${String(sequence).padStart(4, "0")}`;
 
@@ -167,12 +180,11 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
   if (dueDays !== null && (!Number.isInteger(dueDays) || dueDays < 0 || dueDays > 365)) {
     throw createError("dueDays must be a whole number of days between 0 and 365", 400);
   }
-  // A number is printed and must be told apart from the others: letters,
-  // digits, punctuation, symbols and spaces only (an invisible or control
-  // character would make "INV-0001" and a look-alike two numbers), compared
-  // in one form (NFKC).
-  const customNumber = input.number == null ? null : sanitizeString(wellFormed(input.number)).normalize("NFKC").trim();
-  if (customNumber !== null && customNumber.length > 0 && !/^[\p{L}\p{N}\p{P}\p{S}\p{Zs}]+$/u.test(customNumber)) {
+  // A number is printed as typed ("Factura Nº 0001"), and must be told
+  // apart from the others: no invisible, format or control characters, and
+  // look-alikes (full-width ＩＮＶ-0001) count as the same number.
+  const customNumber = input.number == null ? null : sanitizeString(wellFormed(input.number)).normalize("NFC").trim();
+  if (customNumber !== null && customNumber.length > 0 && !(printable(customNumber) && printable(numberKey(customNumber)))) {
     throw createError("number can only have letters, digits, punctuation, symbols and spaces", 400);
   }
   if (customNumber !== null && (customNumber.length === 0 || customNumber.length > 40)) {
@@ -301,6 +313,13 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
       throw error;
     }
     const lines = invoiceLines(p, sheet.currency);
+    if (lines.length > MAX_INVOICE_LINES) {
+      throw createError(
+        `This period would make an invoice of ${lines.length} lines (at most ${MAX_INVOICE_LINES}): issue it for a shorter period.`,
+        400,
+        "invoice_too_long"
+      );
+    }
     // Invoices bill time. AI usage a project passes through stays on its
     // timesheet: billing each session's cost exactly once across voided,
     // continued and moved invoices needs its own ledger, so its lines
@@ -321,7 +340,7 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
         let { sequence, number } = await nextNumbering(tx, ctx.userId);
         let highWater = sequence;
         if (customNumber !== null) {
-          if ((await tx.invoice.count({ where: { userId: ctx.userId, number: customNumber } })) > 0) {
+          if ((await takenNumbers(tx, ctx.userId)).has(numberKey(customNumber))) {
             throw createError(`You already have an invoice numbered ${customNumber}.`, 409, "invoice_number_taken");
           }
           number = customNumber;
@@ -331,7 +350,7 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
           // deleted.
           // (Only within a hundred of it: a typo like INV-999999 doesn't
           // move numbering for good.)
-          const m = /^INV-(\d{1,9})$/.exec(customNumber);
+          const m = /^INV-(\d{1,9})$/.exec(numberKey(customNumber));
           const typed = m ? Number(m[1]) : 0;
           highWater = typed <= sequence + 100 ? Math.max(sequence, typed) : sequence;
         }
@@ -414,8 +433,14 @@ async function highWaterMark(db: Tx | typeof prisma, userId: string): Promise<nu
 async function nextNumbering(db: Tx | typeof prisma, userId: string): Promise<{ sequence: number; number: string }> {
   let sequence = (await highWaterMark(db, userId)) + 1;
   let number = defaultInvoiceNumber(sequence);
-  while ((await db.invoice.count({ where: { userId, number } })) > 0) number = defaultInvoiceNumber(++sequence);
+  const taken = await takenNumbers(db, userId);
+  while (taken.has(numberKey(number))) number = defaultInvoiceNumber(++sequence);
   return { sequence, number };
+}
+/** The account's invoice numbers, compared as look-alikes (see numberKey). */
+async function takenNumbers(db: Tx | typeof prisma, userId: string): Promise<Set<string>> {
+  const rows = await db.invoice.findMany({ where: { userId }, select: { number: true } });
+  return new Set(rows.map((r) => numberKey(r.number)));
 }
 
 export async function listInvoices(ctx: ServiceContext, opts: { projectId?: string } = {}) {

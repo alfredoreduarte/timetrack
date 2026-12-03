@@ -95,7 +95,7 @@ describe("POST /invoices", () => {
   it("refuses a number with invisible or control characters, so no two numbers look the same", async () => {
     const { auth, acme, globex } = await seed();
     expect((await issue(auth, { projectId: acme.id, ...WEEK, number: "INV-0001" })).status).toBe(201);
-    for (const number of ["INV-0001\u200b", "INV-\u20600001", "INV\u0001-9", "INV-\u202e1000"]) {
+    for (const number of ["INV-0001\u200b", "INV-\u20600001", "INV\u0001-9", "INV-\u202e1000", "INV-0001\u3164", "INV-0001\u2800", "INV-00\u00ad01"]) {
       const res = await issue(auth, { projectId: globex.id, ...WEEK, number });
       expect(res.status).toBe(400);
       expect(res.body.error).toMatch(/letters, digits, punctuation/);
@@ -103,6 +103,33 @@ describe("POST /invoices", () => {
     // Compatibility forms count as the same number.
     expect((await issue(auth, { projectId: globex.id, ...WEEK, number: "ＩＮＶ-0001" })).status).toBe(409);
     expect((await issue(auth, { projectId: globex.id, ...WEEK, number: "Acme 2026/7 · é" })).status).toBe(201);
+  });
+
+  it("keeps a number as typed and accepts letters with marks", async () => {
+    const { auth, acme, globex } = await seed();
+    const a = await issue(auth, { projectId: acme.id, ...WEEK, number: "Factura Nº 0001" });
+    expect(a.status).toBe(201);
+    expect(a.body.invoice.number).toBe("Factura Nº 0001");
+    // Its look-alike ("No" for "Nº") is the same number.
+    expect((await issue(auth, { projectId: globex.id, ...WEEK, number: "Factura No 0001" })).status).toBe(409);
+    const b = await issue(auth, { projectId: globex.id, ...WEEK, number: "चालान-1" });
+    expect(b.status).toBe(201);
+    expect(b.body.invoice.number).toBe("चालान-1");
+  });
+
+  it("refuses an invoice of more than 1,000 rows", async () => {
+    const { user, auth } = await seed();
+    const p = await createProject(user.id, { name: "Rates", hourlyRate: 1 });
+    const day = Date.parse(D(6, 0));
+    await prisma.timeEntry.createMany({
+      data: Array.from({ length: 1_001 }, (_, i) => ({
+        userId: user.id, projectId: p.id, isRunning: false, duration: 60, hourlyRateSnapshot: 10 + i,
+        startTime: new Date(day + i * 60_000), endTime: new Date(day + (i + 1) * 60_000),
+      })),
+    });
+    const res = await issue(auth, { projectId: p.id, ...WEEK });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe("invoice_too_long");
   });
 
   it("issues an invoice: rows per day and rate, the timesheet's total, the next number, due in 14 days", async () => {
