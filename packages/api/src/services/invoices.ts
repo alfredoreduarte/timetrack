@@ -233,7 +233,7 @@ export async function createInvoice(ctx: ServiceContext, input: CreateInvoiceInp
    */
   const startFor = async (db: Tx | typeof prisma): Promise<Date> => {
     if (input.allowOverlap) return range.start;
-    const overlapping = await overlappingInvoices(db, ctx.userId, project.id, range.start, periodEnd);
+    const overlapping = await overlappingInvoices(db, ctx.userId, { projectId: project.id }, range.start, periodEnd);
     let cursor = range.start;
     // The invoice whose end the cursor stopped at: the one to name.
     let last = overlapping[0];
@@ -398,11 +398,23 @@ const lockInvoices = (tx: Tx, userId: string) =>
   tx.$executeRaw`SELECT pg_advisory_xact_lock(${INVOICE_LOCK_SPACE}::int, hashtext(${userId}))`;
 
 /** Invoices for the project (not void) that bill part of [start, end). */
-const overlappingInvoices = (tx: Tx | typeof prisma, userId: string, projectId: string, start: Date, end: Date, exceptId?: string) =>
+/**
+ * Live invoices for one client that bill part of [start, end). A deleted
+ * project's invoices keep its name (and lose its id), so they're matched by
+ * that name.
+ */
+const overlappingInvoices = (
+  tx: Tx | typeof prisma,
+  userId: string,
+  client: { projectId: string } | { projectId: null; projectName: string },
+  start: Date,
+  end: Date,
+  exceptId?: string
+) =>
   tx.invoice.findMany({
     where: {
       userId,
-      projectId,
+      ...client,
       status: { not: "void" },
       periodStart: { lt: end },
       periodEnd: { gt: start },
@@ -477,8 +489,11 @@ export async function updateInvoice(
     if (!current) throw createError("Invoice not found", 404);
     const data: Prisma.InvoiceUpdateManyMutationInput = {};
     if (input.status !== undefined && input.status !== current.status) {
-      if (current.status === "void" && !input.allowOverlap && current.projectId) {
-        const [o] = await overlappingInvoices(tx, ctx.userId, current.projectId, current.periodStart, current.periodEnd, id);
+      if (current.status === "void" && !input.allowOverlap) {
+        const client = current.projectId
+          ? { projectId: current.projectId }
+          : { projectId: null, projectName: current.projectName };
+        const [o] = await overlappingInvoices(tx, ctx.userId, client, current.periodStart, current.periodEnd, id);
         if (o) throw overlapError(o, current.projectName, "Void that one first to restore this one.");
       }
       data.status = input.status;
