@@ -93,7 +93,7 @@ const Integrations: React.FC = () => {
   // the hooks are trusted).
   const mine = (agentTimers ?? []).filter((t) => (agent === "codex" ? t.agent === "codex" : t.agent !== "codex"));
   const sessions = mine.filter((t) => (agent === "codex" ? t.createdVia === "codex" : t.createdVia !== "import"));
-  const imported = mine.length - sessions.length;
+  const imported = mine.filter((t) => t.createdVia === "import").length;
   const connected = sessions.length > 0;
   const keyText = token ?? "tt_your_key";
   // Only in shells you type in: Codex runs commands in login shells, which

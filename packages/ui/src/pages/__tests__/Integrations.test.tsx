@@ -91,7 +91,8 @@ describe("Integrations", () => {
     window.history.pushState({}, "", "/integrations?agent=codex");
     withTimers([{ ...timer("t1", "codex"), createdVia: "mcp" }]);
     renderWithProviders(<Integrations />);
-    expect(await screen.findByText(/Waiting for your first session… open Codex/)).toBeInTheDocument();
+    expect(await screen.findByText(/Waiting for your first session… open Codex in any repository\.$/)).toBeInTheDocument();
     expect(screen.queryByText(/Connected/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/imported so far/)).not.toBeInTheDocument();
   });
 });
