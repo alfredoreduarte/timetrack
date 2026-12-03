@@ -140,10 +140,15 @@ const stripCredentials = (remote) => remote.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^
 /** Adds a transcript's activity to `sessions` (only for `only`'s ids when given). */
 async function readTranscript(file, only) {
   // Streamed: transcripts can be hundreds of MB.
+  // Closed on every way out (an early return included): Node 18 leaves the
+  // file open otherwise, and an import reads thousands of them.
+  let input;
   let lines;
   try {
-    lines = createInterface({ input: createReadStream(file, "utf8"), crlfDelay: Infinity });
+    input = createReadStream(file, "utf8");
+    lines = createInterface({ input, crlfDelay: Infinity });
   } catch {
+    input?.destroy();
     return;
   }
   try {
@@ -180,6 +185,9 @@ async function readTranscript(file, only) {
     }
   } catch {
     // unreadable file: skip it
+  } finally {
+    lines.close();
+    input.destroy();
   }
 }
 
@@ -215,10 +223,15 @@ const codexTokens = (o) => Object.fromEntries(CODEX_TOKEN_FIELDS.map((f) => [f, 
  * records after. Either way the tokens go to the model of the current turn.
  */
 async function readCodexRollout(file, only) {
+  // Closed on every way out (an early return included): Node 18 leaves the
+  // file open otherwise, and an import reads thousands of them.
+  let input;
   let lines;
   try {
-    lines = createInterface({ input: createReadStream(file, "utf8"), crlfDelay: Infinity });
+    input = createReadStream(file, "utf8");
+    lines = createInterface({ input, crlfDelay: Infinity });
   } catch {
+    input?.destroy();
     return;
   }
   let s = null;
@@ -280,6 +293,9 @@ async function readCodexRollout(file, only) {
     }
   } catch {
     // unreadable file: skip it
+  } finally {
+    lines.close();
+    input.destroy();
   }
   if (!s) return;
   for (const part of [fromTotals, fromRecords]) {
