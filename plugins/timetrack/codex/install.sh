@@ -263,9 +263,18 @@ mv "$DEST/import-transcripts.mjs.download" "$DEST/import-transcripts.mjs"
 # it applies: this only says how (unless config.toml already names the key).
 POLICY_NOTE=""
 CONFIG="$CODEX_DIR/config.toml"
-if ! { [ -f "$CONFIG" ] && grep 'exclude' "$CONFIG" 2>/dev/null | grep -q 'TIMETRACK_API_KEY'; }; then
+# Hooks can also live inline in config.toml; Codex warns when a layer has both.
+if [ -f "$CONFIG" ] && grep -Eq '^[[:space:]]*\[\[?[[:space:]]*hooks[].]' "$CONFIG"; then
+  HOOKS_NOTE="
+Your config.toml also defines hooks, so Codex will warn that this layer has
+hooks in both files. Both sets run. If you merge them into one file, trust
+the moved hooks again in /hooks: Codex skips hooks whose position changed."
+else
+  HOOKS_NOTE=""
+fi
+if ! { [ -f "$CONFIG" ] && grep -v '^[[:space:]]*#' "$CONFIG" 2>/dev/null | grep 'exclude' | grep -q 'TIMETRACK_API_KEY'; }; then
   POLICY_NOTE="
-Recommended: keep your key out of the commands Codex runs. In ~/.codex/config.toml,
+Recommended: keep your key out of the commands Codex runs. In $CONFIG,
 add \"TIMETRACK_API_KEY\" to shell_environment_policy's exclude list, or add:
   [shell_environment_policy]
   exclude = [\"TIMETRACK_API_KEY\"]"
@@ -275,11 +284,36 @@ fi
 # without TIMETRACK_API_URL set (and for the next run of this script).
 printf '%s\n' "$API" >"$DEST/api-url"
 
-# 4. The MCP server, unless one named timetrack is already there.
+# 4. The MCP server. One named timetrack that's already there stays as it
+# is, unless it points at another API than this setup now uses (a rerun
+# with a new TIMETRACK_API_URL): it would keep getting the key, so it's
+# moved to this API.
 MCP_CMD="codex mcp add timetrack --url $API/mcp --bearer-token-env-var TIMETRACK_API_KEY"
+mcp_url() {
+  JSON=$(codex mcp get timetrack --json 2>/dev/null) || return 0
+  if [ -n "$NODE_OK" ]; then
+    node -e 'try { const j = JSON.parse(process.argv[1]); process.stdout.write(String((j.transport && j.transport.url) || "")); } catch {}' "$JSON" 2>/dev/null || true
+  elif [ -n "$PYTHON_OK" ]; then
+    python3 -c 'import json, sys
+try:
+    j = json.loads(sys.argv[1])
+    print((j.get("transport") or {}).get("url") or "", end="")
+except Exception:
+    pass' "$JSON" 2>/dev/null || true
+  fi
+}
 if command -v codex >/dev/null 2>&1; then
   if codex mcp get timetrack >/dev/null 2>&1; then
-    MCP_NOTE="The timetrack MCP server was already set up; left as it is."
+    CURRENT_MCP=$(mcp_url)
+    if [ -z "$CURRENT_MCP" ] || [ "${CURRENT_MCP%/}" = "$API/mcp" ]; then
+      MCP_NOTE="The timetrack MCP server was already set up; left as it is."
+    elif codex mcp remove timetrack >/dev/null 2>&1 \
+      && codex mcp add timetrack --url "$API/mcp" --bearer-token-env-var TIMETRACK_API_KEY >/dev/null 2>&1; then
+      MCP_NOTE="Moved the timetrack MCP server from $CURRENT_MCP to $API/mcp."
+    else
+      MCP_NOTE="The timetrack MCP server points at $CURRENT_MCP, not $API/mcp. Fix it with:
+  codex mcp remove timetrack && $MCP_CMD"
+    fi
   elif codex mcp add timetrack --url "$API/mcp" --bearer-token-env-var TIMETRACK_API_KEY >/dev/null 2>&1; then
     MCP_NOTE="Added the timetrack MCP server."
   else
@@ -291,14 +325,24 @@ fi
 
 # 5. Past sessions, now if the key is set (needs Node 18+). The lock is the
 # hook's, so the two never import at once.
-IMPORT_NOTE="Your last 30 days of Codex sessions are imported on the first session after that."
 mkdir -p "$DEST/data"
+# The importer, as a command to paste: paths quoted the way the hook's are.
+quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+IMPORT_CMD="TIMETRACK_API_URL=$(quote "$API") CODEX_HOME=$(quote "$CODEX_DIR") node $(quote "$DEST/import-transcripts.mjs") --agent codex"
+if [ -f "$DEST/data/history-imported" ]; then
+  # The first session already imported, or importing was turned off.
+  IMPORT_NOTE=""
+else
+  IMPORT_NOTE="Your last 30 days of Codex sessions are imported on the first session after that."
+fi
 if [ "${TIMETRACK_IMPORT_HISTORY:-true}" != "true" ]; then
-  # Saved where the hook looks, so the first session doesn't import either.
+  # Saved where the hook and later runs look, so neither imports.
   : >"$DEST/data/history-imported"
   IMPORT_NOTE="Past sessions aren't imported (TIMETRACK_IMPORT_HISTORY=false). To import them later
 (add --dry-run to preview):
-  TIMETRACK_API_URL=$API node $DEST/import-transcripts.mjs --agent codex"
+  $IMPORT_CMD"
+elif [ -f "$DEST/data/history-imported" ]; then
+  :
 elif ! node -e 'process.exit(typeof fetch === "function" ? 0 : 1)' >/dev/null 2>&1; then
   IMPORT_NOTE="Past sessions aren't imported: that needs Node 18 or newer."
 elif [ -n "${TIMETRACK_API_KEY:-}" ]; then
@@ -308,13 +352,13 @@ elif [ -n "${TIMETRACK_API_KEY:-}" ]; then
   # tracked live: Codex skips untrusted hooks). Imports are keyed by
   # session, so that never counts a session twice.
   if [ -f "$DEST/data/installed-import" ]; then
-    IMPORT_NOTE=""
+    :
   elif mkdir "$DEST/data/import.lock" 2>/dev/null; then
     echo "Importing your last 30 days of Codex sessions..."
     if TIMETRACK_API_URL="$API" node "$DEST/import-transcripts.mjs" --agent codex --days 30 --mark "$DEST/data/installed-import"; then
       IMPORT_NOTE=""
     else
-      IMPORT_NOTE="The import didn't finish; it runs again on your first Codex session."
+      IMPORT_NOTE="The import didn't finish; it runs again on your first Codex session after you trust the hooks."
     fi
     rmdir "$DEST/data/import.lock" 2>/dev/null || true
   fi
@@ -338,7 +382,7 @@ fi
 
 cat <<EOF
 TimeTrack hooks installed in $HOOKS.
-$MCP_NOTE$POLICY_NOTE
+$MCP_NOTE$POLICY_NOTE$HOOKS_NOTE
 
 $STEPS
 EOF

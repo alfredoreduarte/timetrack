@@ -478,7 +478,7 @@ if (skipped) {
 if (limited) console.log(`  Free plan: only the last ${limited.historyDays} days were included.`);
 if (trackedUntil) {
   console.log(
-    `  Started after ${new Date(trackedUntil).toLocaleString()}: your AI work until then was already tracked in TimeTrack (--include-tracked imports it anyway).`
+    `  Started after ${new Date(trackedUntil).toLocaleString()}, when AI work tracked in TimeTrack another way (through MCP or the API, by any agent) last ended, so no time is billed twice. --include-tracked imports the earlier sessions anyway.`
   );
 }
 if (byProject.has("No project yet")) {

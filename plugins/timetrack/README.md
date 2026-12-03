@@ -105,8 +105,10 @@ Sessions then behave as described above: a timer per session, paused at the
 last activity, stopped when the session ends, matched to a project by repo.
 To import past sessions again, preview first:
 `node ~/.codex/timetrack/import-transcripts.mjs --agent codex --dry-run`
-(with `TIMETRACK_API_URL` set; add `--include-tracked` to import time that
-was already tracked another way, e.g. through the MCP tools). Codex has no
+(with `TIMETRACK_API_URL` set). An import starts after the last AI work
+tracked in TimeTrack another way (through the MCP tools or the API, by any
+agent, Claude Code included), so no time is billed twice; the importer says so
+when that happens, and `--include-tracked` imports the earlier sessions anyway. Codex has no
 published prices for its models here, so Codex sessions carry no AI usage
 cost lines. To remove it: delete `~/.codex/timetrack`, remove the entries
 that run `timetrack/track.sh` from `~/.codex/hooks.json`, run

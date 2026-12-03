@@ -52,7 +52,9 @@ const Integrations: React.FC = () => {
   useEffect(() => {
     let alive = true;
     const check = () =>
-      api.timers.list("all", 20).then(
+      // As many as the API gives: imported past sessions end long ago, and a
+      // busy account's other agents fill the most recent ones.
+      api.timers.list("all", 200).then(
         (ts) => alive && setAgentTimers(ts.filter((t) => t.isAiGenerated)),
         () => alive && setAgentTimers([])
       );
