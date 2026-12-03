@@ -71,7 +71,8 @@ The OpenAI Codex CLI runs the same hook script.
    set `TIMETRACK_API_URL` when you run the script, which saves it for the
    hooks and later runs. Without it, the script uses the API your existing
    `timetrack` MCP server points at, and stops, changing nothing, if it
-   can't tell which one that is.)
+   can't tell which one that is, or if a Codex profile file has its own
+   `timetrack` server.)
 2. Run:
 
    ```
