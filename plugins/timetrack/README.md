@@ -128,10 +128,11 @@ To import past sessions again, preview first:
 (with `TIMETRACK_API_URL` set). An import starts after the last AI work
 tracked in TimeTrack another way (through the MCP tools or the API, by any
 agent, Claude Code included), so no time is billed twice; the importer says so
-when that happens, and `--include-tracked` imports the earlier sessions anyway. Codex has no
-published prices for its models here, so Codex sessions carry no AI usage
-cost lines. To remove it: delete `~/.codex/timetrack`, remove the entries
-that run `timetrack/track.sh` from `~/.codex/hooks.json`, run
+when that happens, and `--include-tracked` imports the earlier sessions anyway.
+Imported Codex sessions carry their token usage, costed at OpenAI's API list
+prices (tokens of a model TimeTrack has no price for aren't counted). To remove
+it: delete `~/.codex/timetrack`, remove the entries that run
+`timetrack/track.sh` from `~/.codex/hooks.json`, run
 `codex mcp remove timetrack`, then start `codex` and run `/hooks` to trust
 your remaining hooks again: Codex skips hooks whose position in the file
 changed, without a warning.
