@@ -8,17 +8,17 @@
  * Sources, as of PRICING_AS_OF (update when prices change):
  * - https://platform.claude.com/docs/en/about-claude/pricing — cache writes
  *   at the 5-minute rate (1.25x input), 1-hour writes at 2x.
- * - https://developers.openai.com/api/docs/pricing, Standard and Fast tiers —
- *   on GPT-5.6 and the GPT-6 family, cache writes at the default 30-minute
- *   rate (1.25x input) and 12-hour writes at 2.5x; earlier models charge
- *   nothing extra to write the cache.
+ * - https://developers.openai.com/api/docs/pricing, Standard, Fast, Flex and
+ *   Ultrafast tiers — on GPT-5.6 and the GPT-6 family, cache writes at the
+ *   default 30-minute rate (1.25x input) and 12-hour writes at 2.5x; earlier
+ *   models charge nothing extra to write the cache.
  *
  * Usage arrives as totals per session, so prices that depend on a request's
  * prompt length (Claude Haiku 5.5 above 100K tokens, OpenAI's long context
  * above 272K) can't be applied: the base rate is used. Claude's fast mode
- * and OpenAI's Fast tier are priced under the model id plus "-fast" (the
- * importer keys that usage so; Microsoft Foundry's fast deployments are
- * named so).
+ * and OpenAI's Fast tier are priced under the model id plus "-fast",
+ * OpenAI's Flex and Ultrafast tiers under "-flex" and "-ultrafast" (the
+ * importer keys usage so; Microsoft Foundry's fast deployments are named so).
  */
 export const PRICING_AS_OF = "2026-12-15";
 
@@ -112,28 +112,68 @@ const BASE_PRICES: Record<string, ModelPrice> = {
   "gpt-4o-mini": gptFlat(0.15, 0.6, 0.075),
 };
 
-// Fast mode / the Fast tier: every rate of the model times this factor (the
-// published fast prices are exact multiples, cache rates included).
-// claude-opus-4-8 keeps its last price: its fast mode ended 2026-11-30.
-const FAST_FACTORS: Record<string, number> = {
-  "claude-fable-5-2": 2,
-  "claude-mythos-5-2": 2,
-  "claude-opus-5-5": 2,
-  "claude-opus-5": 2,
-  "claude-opus-4-8": 2,
-  "gpt-6.3-astra": 2,
-  "gpt-6.2-astra": 2,
-  "gpt-6-astra": 2,
-  "gpt-6.2-sol": 2,
-  "gpt-6.1-sol": 2,
-  "gpt-6-sol": 2,
-  "gpt-6.1-terra": 2,
-  "gpt-6-luna": 2,
-  "gpt-5.6-sol": 2,
-  "gpt-5.6-terra": 2,
-  "gpt-5.6-luna": 2,
-  "gpt-5.5": 2.5,
-  "gpt-5.4": 2,
+// Other speed tiers, where the published prices are exact multiples of the
+// model's (cache rates included): every rate times the factor.
+const TIER_FACTORS: Record<"-fast" | "-flex" | "-ultrafast", Record<string, number>> = {
+  // Claude fast mode; OpenAI's Fast tier (Codex's "priority"). claude-opus-4-8
+  // keeps its last price: its fast mode ended 2026-11-30.
+  "-fast": {
+    "claude-fable-5-2": 2,
+    "claude-mythos-5-2": 2,
+    "claude-opus-5-5": 2,
+    "claude-opus-5": 2,
+    "claude-opus-4-8": 2,
+    "gpt-6.3-astra": 2,
+    "gpt-6.2-astra": 2,
+    "gpt-6-astra": 2,
+    "gpt-6.2-sol": 2,
+    "gpt-6.1-sol": 2,
+    "gpt-6-sol": 2,
+    "gpt-6.1-terra": 2,
+    "gpt-6-luna": 2,
+    "gpt-5.6-sol": 2,
+    "gpt-5.6-terra": 2,
+    "gpt-5.6-luna": 2,
+    "gpt-5.5": 2.5,
+    "gpt-5.4": 2,
+    "gpt-5.4-mini": 2,
+    "gpt-5.3-codex": 2,
+    "gpt-5.2": 2,
+    "gpt-5.1": 2,
+  },
+  "-flex": {
+    "gpt-6-astra": 0.5,
+    "gpt-6.1-sol": 0.5,
+    "gpt-6-sol": 0.5,
+    "gpt-6.1-terra": 0.5,
+    "gpt-6-luna": 0.5,
+    "gpt-5.6-sol": 0.5,
+    "gpt-5.6-terra": 0.5,
+    "gpt-5.6-luna": 0.5,
+    "gpt-5.5": 0.5,
+    "gpt-5.5-pro": 0.5,
+    "gpt-5.4-pro": 0.5,
+    "gpt-5.4-mini": 0.5,
+    "gpt-5.4-nano": 0.5,
+    "gpt-5.2": 0.5,
+    "gpt-5.1": 0.5,
+  },
+  // GPT-6.2's are promotional until 2027-02-28, then 6x.
+  "-ultrafast": {
+    "gpt-6.2-astra": 3,
+    "gpt-6.2-sol": 3,
+    "gpt-6-astra": 6,
+    "gpt-6.1-sol": 6,
+  },
+};
+
+// Published tier prices that aren't a clean multiple.
+const TIER_PRICES: Record<string, ModelPrice> = {
+  "gpt-4.1-fast": gptFlat(3.5, 14, 0.875),
+  "gpt-4.1-mini-fast": gptFlat(0.7, 2.8, 0.175),
+  "gpt-4o-fast": gptFlat(4.25, 17, 2.125),
+  "gpt-4o-mini-fast": gptFlat(0.25, 1, 0.125),
+  "gpt-5.4-flex": gptFlat(1.25, 7.5, 0.13),
 };
 
 const times = (price: ModelPrice, k: number): ModelPrice => ({
@@ -147,8 +187,15 @@ const times = (price: ModelPrice, k: number): ModelPrice => ({
 /** Keyed by model id; see priceForModel for the ids each key covers. */
 export const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = {
   ...BASE_PRICES,
-  ...Object.fromEntries(Object.entries(FAST_FACTORS).map(([id, k]) => [`${id}-fast`, times(BASE_PRICES[id], k)])),
+  ...Object.fromEntries(
+    Object.entries(TIER_FACTORS).flatMap(([tier, factors]) =>
+      Object.entries(factors).map(([id, k]) => [`${id}${tier}`, times(BASE_PRICES[id], k)])
+    )
+  ),
+  ...TIER_PRICES,
 };
+
+const TIERS = Object.keys(TIER_FACTORS);
 
 // What may follow a priced id and still name the same model at the same
 // price: an Anthropic or Vertex snapshot date (-20250929, @20250929), a
@@ -173,11 +220,15 @@ export function priceForModel(model: string): ModelPrice | null {
     .replace(/^(?:[a-z]+(?:-[a-z]+)?\.)?(?:anthropic|openai)\./, "");
   const key = keyFor(id);
   if (key) return MODEL_PRICES[key];
-  // Fast usage of a model with no published fast price (or one that ran at
-  // standard speed after all): its standard price, understated rather than
-  // dropped.
-  const base = id.endsWith("-fast") ? keyFor(id.slice(0, -"-fast".length)) : undefined;
-  return base ? MODEL_PRICES[base] : null;
+  // A tier after a snapshot id (gpt-5.4-2026-03-05-fast): the tier's price
+  // for the model it's a snapshot of.
+  const tier = TIERS.find((t) => id.endsWith(t));
+  const base = tier ? keyFor(id.slice(0, -tier.length)) : undefined;
+  if (!tier || !base) return null;
+  // Fast usage of a model with no published fast price: its standard
+  // price, understated rather than dropped. Other tiers can cost less than
+  // standard, so they stay unpriced.
+  return MODEL_PRICES[`${base}${tier}`] ?? (tier === "-fast" ? MODEL_PRICES[base] : null);
 }
 
 export interface TokenCounts {

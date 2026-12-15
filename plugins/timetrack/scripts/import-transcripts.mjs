@@ -19,7 +19,7 @@
 // Zero dependencies (Node 18+). Safe to re-run: sessions are keyed by id and
 // sent whole; earlier imports are replaced only by ones that cover at least
 // as much, and sessions tracked live or edited in TimeTrack are left alone.
-import { readdirSync, lstatSync, statSync, existsSync, writeFileSync, createReadStream } from "node:fs";
+import { readdirSync, lstatSync, statSync, existsSync, readFileSync, writeFileSync, createReadStream } from "node:fs";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -140,6 +140,41 @@ const stripCredentials = (remote) => remote.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^
 /** Fast mode costs more: TimeTrack prices it as the model id plus "-fast". */
 const fastKey = (model, fast) => (fast && !model.endsWith("-fast") ? `${model}-fast` : model);
 
+// The service tiers each model runs with, from Codex's own catalog cache.
+// Codex sends a thread's tier only to a model that lists it (Flex to any).
+let codexCatalog;
+const codexTiersOf = (model) => {
+  if (codexCatalog === undefined) {
+    codexCatalog = null;
+    try {
+      const cache = JSON.parse(readFileSync(join(CODEX_HOME, "models_cache.json"), "utf8"));
+      codexCatalog = new Map();
+      for (const m of Array.isArray(cache.models) ? cache.models : []) {
+        if (m && typeof m.slug === "string" && Array.isArray(m.service_tiers)) {
+          codexCatalog.set(m.slug, new Set(m.service_tiers.map((t) => t && t.id)));
+        }
+      }
+    } catch {
+      // No cache (or one this version can't read): trust the thread's tier.
+    }
+  }
+  return codexCatalog ? codexCatalog.get(model) : undefined;
+};
+
+/**
+ * The usage key for a Codex model on a service tier: the model id plus
+ * "-fast" (Codex's "priority"), "-flex", or the tier's own name, priced by
+ * TimeTrack (an unknown tier stays unpriced rather than priced as Standard).
+ */
+const codexTierKey = (model, tier) => {
+  if (typeof tier !== "string" || !tier || tier === "default" || tier === "auto" || tier === "standard") return model;
+  const id = tier === "fast" ? "priority" : tier;
+  const listed = codexTiersOf(model);
+  if (id !== "flex" && listed && !listed.has(id)) return model;
+  if (id === "priority") return fastKey(model, true);
+  return /^[a-z][a-z0-9_]{0,19}$/.test(id) && !model.endsWith(`-${id}`) ? `${model}-${id}` : model;
+};
+
 /** Adds a transcript's activity to `sessions` (only for `only`'s ids when given). */
 async function readTranscript(file, only) {
   // Streamed: transcripts can be hundreds of MB.
@@ -248,8 +283,8 @@ async function readCodexRollout(file, only) {
   let s = null;
   let model = null;
   // The thread's service tier: "priority" is Codex's Fast tier (the default
-  // on some models), billed at the Fast prices.
-  let fast = false;
+  // on some models), "flex" its cheaper one.
+  let tier = null;
   let previous = null;
   let recordsStarted = false;
   const fromRecords = {};
@@ -286,7 +321,7 @@ async function readCodexRollout(file, only) {
         model = p.model;
       } else if (o.type === "event_msg" && p.type === "thread_settings_applied") {
         const settings = typeof p.thread_settings === "object" && p.thread_settings !== null ? p.thread_settings : {};
-        fast = settings.service_tier === "priority" || settings.service_tier === "fast";
+        tier = typeof settings.service_tier === "string" ? settings.service_tier : null;
       } else if (o.type === "token_usage_record" && typeof p.usage === "object" && p.usage !== null) {
         recordsStarted = true;
         if (typeof p.response_id === "string" && p.response_id) {
@@ -294,7 +329,7 @@ async function readCodexRollout(file, only) {
           if (s.seen.has(key)) continue;
           s.seen.add(key);
         }
-        if (model) addCodexUsage(fromRecords, fastKey(model, fast), codexTokens(p.usage));
+        if (model) addCodexUsage(fromRecords, codexTierKey(model, tier), codexTokens(p.usage));
       } else if (o.type === "event_msg" && p.type === "token_count") {
         const info = typeof p.info === "object" && p.info !== null ? p.info : {};
         if (typeof info.total_token_usage !== "object" || info.total_token_usage === null) continue;
@@ -305,7 +340,7 @@ async function readCodexRollout(file, only) {
           ? Object.fromEntries(CODEX_TOKEN_FIELDS.map((f) => [f, total[f] - previous[f]]))
           : (last ?? total);
         previous = total;
-        if (model && !recordsStarted) addCodexUsage(fromTotals, fastKey(model, fast), added);
+        if (model && !recordsStarted) addCodexUsage(fromTotals, codexTierKey(model, tier), added);
       }
     }
   } catch {
@@ -414,6 +449,25 @@ for (const [sessionKey, s] of sessions) {
 }
 
 if (payload.length === 0) done(`No ${NAME} sessions in the last ${DAYS} days.`);
+
+// A server before usage format 2 would drop Claude's 1-hour cache writes
+// (cacheWriteLongTokens): send them as cache writes instead, so they're
+// priced at the 5-minute rate rather than lost.
+const serverUsageVersion = await fetch(`${API}/agent-sessions/import`, {
+  headers: { Authorization: `Bearer ${KEY}`, "X-Client": "import" },
+  signal: AbortSignal.timeout(30_000),
+})
+  .then((r) => (r.ok ? r.json() : {}))
+  .then((j) => (Number.isInteger(j && j.usageVersion) ? j.usageVersion : 1))
+  .catch(() => 1);
+if (serverUsageVersion < 2) {
+  for (const p of payload) {
+    for (const u of Object.values(p.usage ?? {})) {
+      if (u.cacheWriteLongTokens) u.cacheWriteTokens += u.cacheWriteLongTokens;
+      delete u.cacheWriteLongTokens;
+    }
+  }
+}
 
 const hm = (sec) => {
   const minutes = Math.round(sec / 60);
