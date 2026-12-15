@@ -125,6 +125,10 @@ const usage = z.object({
 
 const importSchema = z.object({
   dryRun: z.boolean().optional(),
+  // 2: inputTokens excludes cache reads and writes for every agent. Absent
+  // (importers before plugin 1.3.1): Codex sessions' inputTokens still
+  // include their cache writes.
+  usageVersion: z.number().int().optional(),
   // Import only activity after the last AI work tracked some other way.
   afterTrackedWork: z.boolean().optional(),
   sessions: z
@@ -144,6 +148,30 @@ const importSchema = z.object({
     .min(1)
     .max(MAX_IMPORT_SESSIONS),
 });
+
+type ImportSession = z.infer<typeof importSchema>["sessions"][number];
+
+/**
+ * Older importers subtracted only cached input from Codex's input_tokens,
+ * which also counts cache writes, so those writes came in twice: as input
+ * and as cacheWriteTokens. Takes them out of input for those payloads.
+ */
+function withoutDoubleCountedCacheWrites(sessions: ImportSession[], usageVersion: number | undefined): ImportSession[] {
+  if ((usageVersion ?? 1) >= 2) return sessions;
+  return sessions.map((s) =>
+    s.agent !== "codex" || !s.usage
+      ? s
+      : {
+          ...s,
+          usage: Object.fromEntries(
+            Object.entries(s.usage).map(([model, u]) => [
+              model,
+              { ...u, inputTokens: Math.max(0, (u.inputTokens ?? 0) - (u.cacheWriteTokens ?? 0)) },
+            ])
+          ),
+        }
+  );
+}
 
 /**
  * @swagger
@@ -177,7 +205,9 @@ router.post(
   "/import",
   importLimiter,
   asyncHandler(async (req: AuthenticatedRequest, res) => {
-    const { dryRun, afterTrackedWork, sessions } = importSchema.parse(req.body);
+    const parsed = importSchema.parse(req.body);
+    const { dryRun, afterTrackedWork } = parsed;
+    const sessions = withoutDoubleCountedCacheWrites(parsed.sessions, parsed.usageVersion);
     const ctx = contextFromRequest(req);
     const result = await inImportSlot(ctx.userId, async () => {
       if (dryRun) return importAgentSessions(ctx, sessions, { dryRun, afterTrackedWork });

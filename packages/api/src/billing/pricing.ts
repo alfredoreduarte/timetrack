@@ -14,7 +14,9 @@
  *
  * Usage arrives as totals per session, so prices that depend on a request's
  * prompt length (Claude Haiku 5.5 above 100K tokens, OpenAI's long context
- * above 272K) can't be applied: the base rate is used.
+ * above 272K) can't be applied: the base rate is used. Claude's fast mode is
+ * priced under the model id plus "-fast" (the importer keys fast-mode usage
+ * that way; Microsoft Foundry's fast deployments are named so).
  */
 export const PRICING_AS_OF = "2026-12-15";
 
@@ -67,6 +69,13 @@ export const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = {
   "claude-sonnet-4": p(3, 15, 0.3),
   "claude-haiku-5-5": p(0.1, 0.5, 0.01),
   "claude-haiku-4-5": p(1, 5, 0.1),
+  // Fast mode: premium input/output; the model's cache multipliers apply on top.
+  "claude-fable-5-2-fast": p(16, 80, 0.4),
+  "claude-mythos-5-2-fast": p(16, 80, 0.4),
+  "claude-opus-5-5-fast": p(8, 40, 0.4),
+  "claude-opus-5-fast": p(10, 50, 1.0),
+  // Its last price: fast mode on Opus 4.8 ended 2026-11-30.
+  "claude-opus-4-8-fast": p(10, 50, 1.0),
 
   "gpt-6.3-astra": p(8, 40, 0.4),
   "gpt-6.2-astra": p(8, 40, 0.4),
@@ -111,9 +120,10 @@ export function priceForModel(model: string): ModelPrice | null {
     .toLowerCase()
     // Claude Code's context-window tag: claude-opus-4-6[1m]
     .replace(/\[.*\]$/, "")
-    // Gateway prefixes (openai/gpt-5.4) and Bedrock's (anthropic.…, us.anthropic.…)
+    // Gateway prefixes (openai/gpt-5.4) and Bedrock's provider prefixes,
+    // routed or not (anthropic.…, us.anthropic.…, us-gov.anthropic.…, openai.…)
     .replace(/^(?:openai|anthropic)\//, "")
-    .replace(/^(?:[a-z]+\.)?anthropic\./, "");
+    .replace(/^(?:[a-z]+(?:-[a-z]+)?\.)?(?:anthropic|openai)\./, "");
   const key = KEYS.find((k) => id.startsWith(k) && SNAPSHOT.test(id.slice(k.length)));
   return key ? MODEL_PRICES[key] : null;
 }
@@ -149,4 +159,14 @@ export function estimateCost(usage: Record<string, TokenCounts> | null | undefin
       1_000_000;
   }
   return { costUsd: Math.round(costUsd * 10_000) / 10_000, unpricedModels };
+}
+
+/**
+ * A timer's cost at today's prices: from its stored usage when it has any
+ * (so a sheet labeled PRICING_AS_OF shows exactly those prices), else the
+ * cost stored with it.
+ */
+export function currentCost(usage: unknown, storedCostUsd: number | null): number | null {
+  if (typeof usage !== "object" || usage === null || Array.isArray(usage)) return storedCostUsd;
+  return estimateCost(usage as Record<string, TokenCounts>).costUsd;
 }

@@ -2,7 +2,7 @@ import { prisma } from "../utils/database";
 import { createError } from "../middleware/errorHandler";
 import { billProject, BillingPolicy, OverlapMode, unionMs, BillableEntry } from "../billing/engine";
 import { canonicalTimezone, localDateKey, startOfLocalDate } from "../billing/time";
-import { PRICING_AS_OF } from "../billing/pricing";
+import { currentCost, PRICING_AS_OF } from "../billing/pricing";
 import { agentLabel } from "./agentEvents";
 import { getEntitlements, historyFloor, planLimitError } from "./entitlements";
 
@@ -51,6 +51,7 @@ type CostSegmentRow = {
   beforeMs: number;
   totalMs: number;
 };
+type CostSegmentQueryRow = Omit<CostSegmentRow, "costUsd"> & { costUsd: number | null; usage: unknown };
 
 /** What a client view keeps of the policy when amounts are hidden. */
 export type PublicPolicy = { overlapMode: OverlapMode };
@@ -349,7 +350,7 @@ export async function buildTimesheet(
   // Ids go in as one array joined with unnest(), so the plan stays a hash
   // join however often a pooled connection reuses the statement.
   const entryIds = entries.map((e) => e.id);
-  const [notes, costSegments] = await Promise.all([
+  const [notes, costSegmentRows] = await Promise.all([
     // A note is stored with the segment it was written on.
     showNotes
       ? prisma.$queryRaw<Array<{ entryId: string; body: string; createdAt: Date }>>`
@@ -363,12 +364,12 @@ export async function buildTimesheet(
     // client, each client's in start order. For this sheet's segments: where
     // each begins on that tracked-time line, and the line's length.
     anyCosts
-      ? prisma.$queryRaw<CostSegmentRow[]>`
+      ? prisma.$queryRaw<CostSegmentQueryRow[]>`
           WITH ct AS (
-            SELECT t.id, t.project_id, t.agent, t.description, t.cost_usd
+            SELECT t.id, t.project_id, t.agent, t.description, t.cost_usd, t.usage
             FROM timers t
             JOIN unnest(${timerIds}::text[]) AS s(id) ON s.id = t.id
-            WHERE t.user_id = ${userId} AND t.cost_usd > 0
+            WHERE t.user_id = ${userId} AND (t.cost_usd > 0 OR t.usage IS NOT NULL)
           ), placed AS (
             SELECT e.id, e.timer_id,
               SUM(d.ms) OVER w - d.ms AS before_ms,
@@ -383,12 +384,12 @@ export async function buildTimesheet(
             WINDOW w AS (PARTITION BY e.timer_id ORDER BY e."projectId" NULLS LAST, e."startTime", e.id ROWS UNBOUNDED PRECEDING)
           )
           SELECT ct.id AS "timerId", ct.project_id AS "projectId", ct.agent, ct.description,
-            ct.cost_usd AS "costUsd", p.id AS "entryId",
+            ct.cost_usd AS "costUsd", ct.usage, p.id AS "entryId",
             p.before_ms::float8 AS "beforeMs", p.total_ms::float8 AS "totalMs"
           FROM placed p
           JOIN unnest(${entryIds}::text[]) AS q(id) ON q.id = p.id
           JOIN ct ON ct.id = p.timer_id`
-      : Promise.resolve([] as CostSegmentRow[]),
+      : Promise.resolve([] as CostSegmentQueryRow[]),
   ]);
   const notesByEntry = new Map<string, Array<{ createdAt: Date; body: string }>>();
   for (const n of notes) {
@@ -396,6 +397,16 @@ export async function buildTimesheet(
     if (!list) notesByEntry.set(n.entryId, (list = []));
     list.push({ createdAt: n.createdAt, body: n.body });
   }
+  // Priced from each timer's usage at today's prices (see PRICING_AS_OF on
+  // the sheet), once per timer.
+  const costByTimer = new Map<string, number>();
+  const costSegments: CostSegmentRow[] = costSegmentRows
+    .map(({ usage, ...row }) => {
+      let costUsd = costByTimer.get(row.timerId);
+      if (costUsd === undefined) costByTimer.set(row.timerId, (costUsd = currentCost(usage, row.costUsd) ?? 0));
+      return { ...row, costUsd };
+    })
+    .filter((row) => row.costUsd > 0);
   const costSegmentById = new Map(costSegments.map((c) => [c.entryId, c]));
 
   const groups = new Map<string, typeof entries>();

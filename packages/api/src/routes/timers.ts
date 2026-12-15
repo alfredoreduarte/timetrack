@@ -188,6 +188,11 @@ router.post(
  * /timers/{id}/usage:
  *   post:
  *     summary: Report the agent's token usage per model (API-equivalent cost is computed)
+ *     description: |
+ *       inputTokens counts uncached input only; cache reads and writes go in
+ *       cacheReadTokens and cacheWriteTokens, never also in inputTokens
+ *       (OpenAI's input_tokens includes both). Report fast-mode usage under
+ *       the model id plus "-fast".
  *     tags: [Timers]
  */
 router.post(

@@ -11,7 +11,7 @@ import { resolveProjectAndTask } from "./ownership";
 import { cleanText, DESCRIPTION_MAX, hasBadChars, wellFormed } from "./text";
 import { assertAgentSlot, assertCanRunTimer } from "./limits";
 import { learnRepoMapping, resolveProjectForRepo } from "./repos";
-import { estimateCost, TokenCounts } from "../billing/pricing";
+import { currentCost, estimateCost, TokenCounts } from "../billing/pricing";
 import { settleAwaitingNotes } from "./timerNotes";
 
 /** How far ahead of server time a client clock may be before we reject. */
@@ -316,6 +316,7 @@ const toView = (row: TimerRow, closedSeconds: number, now: Date): TimerView => {
     : 0;
   return {
     ...rest,
+    costUsd: currentCost(rest.usage, rest.costUsd),
     currentEntry: current,
     segmentCount: _count.entries,
     noteCount: _count.notes,

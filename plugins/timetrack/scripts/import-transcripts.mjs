@@ -176,7 +176,9 @@ async function readTranscript(file, only) {
         const dedupe = `${m.id || ""}:${o.requestId || ""}`;
         if (s.seen.has(dedupe)) continue;
         s.seen.add(dedupe);
-        const u = (s.usage[m.model] ||= { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+        // Fast mode costs more: TimeTrack prices it as the model id plus "-fast".
+        const model = m.usage.speed === "fast" ? `${m.model}-fast` : m.model;
+        const u = (s.usage[model] ||= { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
         u.inputTokens += count(m.usage.input_tokens);
         u.outputTokens += count(m.usage.output_tokens);
         u.cacheReadTokens += count(m.usage.cache_read_input_tokens);
@@ -437,7 +439,8 @@ const sendBatch = async (batch) => {
       res = await fetch(`${API}/agent-sessions/import`, {
         method: "POST",
         headers: { Authorization: `Bearer ${KEY}`, "Content-Type": "application/json", "X-Client": "import" },
-        body: JSON.stringify({ dryRun: DRY_RUN, afterTrackedWork: !INCLUDE_TRACKED, sessions: batch }),
+        // usageVersion 2: inputTokens excludes cache reads and writes.
+        body: JSON.stringify({ dryRun: DRY_RUN, afterTrackedWork: !INCLUDE_TRACKED, usageVersion: 2, sessions: batch }),
         signal: AbortSignal.timeout(60_000),
       });
     } catch (e) {
