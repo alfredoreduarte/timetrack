@@ -7,31 +7,45 @@
  *
  * Sources, as of PRICING_AS_OF (update when prices change):
  * - https://platform.claude.com/docs/en/about-claude/pricing — cache writes
- *   at the 5-minute rate (1.25x input).
- * - https://developers.openai.com/api/docs/pricing, Standard tier — cache
- *   writes at the default 30-minute rate (1.25x input) on GPT-5.6 and the
- *   GPT-6 family; earlier models charge nothing extra to write the cache.
+ *   at the 5-minute rate (1.25x input), 1-hour writes at 2x.
+ * - https://developers.openai.com/api/docs/pricing, Standard and Fast tiers —
+ *   on GPT-5.6 and the GPT-6 family, cache writes at the default 30-minute
+ *   rate (1.25x input) and 12-hour writes at 2.5x; earlier models charge
+ *   nothing extra to write the cache.
  *
  * Usage arrives as totals per session, so prices that depend on a request's
  * prompt length (Claude Haiku 5.5 above 100K tokens, OpenAI's long context
- * above 272K) can't be applied: the base rate is used. Claude's fast mode is
- * priced under the model id plus "-fast" (the importer keys fast-mode usage
- * that way; Microsoft Foundry's fast deployments are named so).
+ * above 272K) can't be applied: the base rate is used. Claude's fast mode
+ * and OpenAI's Fast tier are priced under the model id plus "-fast" (the
+ * importer keys that usage so; Microsoft Foundry's fast deployments are
+ * named so).
  */
 export const PRICING_AS_OF = "2026-12-15";
 
 export interface ModelPrice {
   input: number;
   output: number;
+  /** Cache writes with the default lifetime: Claude's 5 minutes, OpenAI's 30. */
   cacheWrite: number;
+  /** Cache writes with the longer lifetime: Claude's 1 hour, OpenAI's 12. */
+  cacheWriteLong: number;
   cacheRead: number;
 }
 
-/** Cache writes at 1.25x input. */
-const p = (input: number, output: number, cacheRead: number): ModelPrice => ({
+const claude = (input: number, output: number, cacheRead: number): ModelPrice => ({
   input,
   output,
   cacheWrite: input * 1.25,
+  cacheWriteLong: input * 2,
+  cacheRead,
+});
+
+/** OpenAI GPT-5.6 and the GPT-6 family. */
+const gpt = (input: number, output: number, cacheRead: number): ModelPrice => ({
+  input,
+  output,
+  cacheWrite: input * 1.25,
+  cacheWriteLong: input * 2.5,
   cacheRead,
 });
 
@@ -39,70 +53,101 @@ const p = (input: number, output: number, cacheRead: number): ModelPrice => ({
  * OpenAI models before GPT-5.6: a cache write costs plain input. Models with
  * no cached-input price bill cache reads as plain input too.
  */
-const flatWrite = (input: number, output: number, cacheRead = input): ModelPrice => ({
+const gptFlat = (input: number, output: number, cacheRead = input): ModelPrice => ({
   input,
   output,
   cacheWrite: input,
+  cacheWriteLong: input,
   cacheRead,
+});
+
+const BASE_PRICES: Record<string, ModelPrice> = {
+  "claude-fable-5-2": claude(8, 40, 0.2),
+  "claude-mythos-5-2": claude(8, 40, 0.2),
+  "claude-fable-5-1": claude(10, 50, 0.25),
+  "claude-mythos-5-1": claude(10, 50, 0.25),
+  "claude-fable-5": claude(10, 50, 1.0),
+  "claude-mythos-5": claude(10, 50, 1.0),
+  "claude-opus-5-5": claude(4, 20, 0.2),
+  "claude-opus-5": claude(5, 25, 0.5),
+  "claude-opus-4-8": claude(5, 25, 0.5),
+  "claude-opus-4-7": claude(5, 25, 0.5),
+  "claude-opus-4-6": claude(5, 25, 0.5),
+  "claude-opus-4-5": claude(5, 25, 0.5),
+  "claude-opus-4-1": claude(15, 75, 1.5),
+  "claude-opus-4": claude(15, 75, 1.5),
+  "claude-sonnet-5-5": claude(2, 10, 0.1),
+  "claude-sonnet-5": claude(2, 10, 0.2),
+  "claude-sonnet-4-6": claude(3, 15, 0.3),
+  "claude-sonnet-4-5": claude(3, 15, 0.3),
+  "claude-sonnet-4": claude(3, 15, 0.3),
+  "claude-haiku-5-5": claude(0.1, 0.5, 0.01),
+  "claude-haiku-4-5": claude(1, 5, 0.1),
+
+  "gpt-6.3-astra": gpt(8, 40, 0.4),
+  "gpt-6.2-astra": gpt(8, 40, 0.4),
+  "gpt-6-astra": gpt(10, 50, 1.0),
+  "gpt-6.2-sol": gpt(2, 10, 0.1),
+  "gpt-6.1-sol": gpt(2, 10, 0.1),
+  "gpt-6-sol": gpt(2, 10, 0.2),
+  "gpt-6.1-terra": gpt(1, 5, 0.05),
+  "gpt-6-luna": gpt(0.1, 0.5, 0.01),
+  "gpt-6-cyber": gpt(20, 100, 2.0),
+  "gpt-5.6-sol": gpt(5, 30, 0.5),
+  "gpt-5.6-terra": gpt(2, 12, 0.2),
+  "gpt-5.6-luna": gpt(0.2, 1.2, 0.02),
+  "gpt-5.5": gptFlat(5, 30, 0.5),
+  "gpt-5.5-pro": gptFlat(30, 180),
+  "gpt-5.4": gptFlat(2.5, 15, 0.25),
+  "gpt-5.4-pro": gptFlat(30, 180),
+  "gpt-5.4-mini": gptFlat(0.75, 4.5, 0.075),
+  "gpt-5.4-nano": gptFlat(0.2, 1.25, 0.02),
+  "gpt-5.3-codex": gptFlat(1.75, 14, 0.175),
+  "gpt-5.2": gptFlat(1.75, 14, 0.175),
+  "gpt-5.2-pro": gptFlat(21, 168),
+  "gpt-5.1": gptFlat(1.25, 10, 0.125),
+  "gpt-4.1": gptFlat(2, 8, 0.5),
+  "gpt-4.1-mini": gptFlat(0.4, 1.6, 0.1),
+  "gpt-4o": gptFlat(2.5, 10, 1.25),
+  "gpt-4o-mini": gptFlat(0.15, 0.6, 0.075),
+};
+
+// Fast mode / the Fast tier: every rate of the model times this factor (the
+// published fast prices are exact multiples, cache rates included).
+// claude-opus-4-8 keeps its last price: its fast mode ended 2026-11-30.
+const FAST_FACTORS: Record<string, number> = {
+  "claude-fable-5-2": 2,
+  "claude-mythos-5-2": 2,
+  "claude-opus-5-5": 2,
+  "claude-opus-5": 2,
+  "claude-opus-4-8": 2,
+  "gpt-6.3-astra": 2,
+  "gpt-6.2-astra": 2,
+  "gpt-6-astra": 2,
+  "gpt-6.2-sol": 2,
+  "gpt-6.1-sol": 2,
+  "gpt-6-sol": 2,
+  "gpt-6.1-terra": 2,
+  "gpt-6-luna": 2,
+  "gpt-5.6-sol": 2,
+  "gpt-5.6-terra": 2,
+  "gpt-5.6-luna": 2,
+  "gpt-5.5": 2.5,
+  "gpt-5.4": 2,
+};
+
+const times = (price: ModelPrice, k: number): ModelPrice => ({
+  input: price.input * k,
+  output: price.output * k,
+  cacheWrite: price.cacheWrite * k,
+  cacheWriteLong: price.cacheWriteLong * k,
+  cacheRead: price.cacheRead * k,
 });
 
 /** Keyed by model id; see priceForModel for the ids each key covers. */
 export const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = {
-  "claude-fable-5-2": p(8, 40, 0.2),
-  "claude-mythos-5-2": p(8, 40, 0.2),
-  "claude-fable-5-1": p(10, 50, 0.25),
-  "claude-mythos-5-1": p(10, 50, 0.25),
-  "claude-fable-5": p(10, 50, 1.0),
-  "claude-mythos-5": p(10, 50, 1.0),
-  "claude-opus-5-5": p(4, 20, 0.2),
-  "claude-opus-5": p(5, 25, 0.5),
-  "claude-opus-4-8": p(5, 25, 0.5),
-  "claude-opus-4-7": p(5, 25, 0.5),
-  "claude-opus-4-6": p(5, 25, 0.5),
-  "claude-opus-4-5": p(5, 25, 0.5),
-  "claude-opus-4-1": p(15, 75, 1.5),
-  "claude-opus-4": p(15, 75, 1.5),
-  "claude-sonnet-5-5": p(2, 10, 0.1),
-  "claude-sonnet-5": p(2, 10, 0.2),
-  "claude-sonnet-4-6": p(3, 15, 0.3),
-  "claude-sonnet-4-5": p(3, 15, 0.3),
-  "claude-sonnet-4": p(3, 15, 0.3),
-  "claude-haiku-5-5": p(0.1, 0.5, 0.01),
-  "claude-haiku-4-5": p(1, 5, 0.1),
-  // Fast mode: premium input/output; the model's cache multipliers apply on top.
-  "claude-fable-5-2-fast": p(16, 80, 0.4),
-  "claude-mythos-5-2-fast": p(16, 80, 0.4),
-  "claude-opus-5-5-fast": p(8, 40, 0.4),
-  "claude-opus-5-fast": p(10, 50, 1.0),
-  // Its last price: fast mode on Opus 4.8 ended 2026-11-30.
-  "claude-opus-4-8-fast": p(10, 50, 1.0),
-
-  "gpt-6.3-astra": p(8, 40, 0.4),
-  "gpt-6.2-astra": p(8, 40, 0.4),
-  "gpt-6-astra": p(10, 50, 1.0),
-  "gpt-6.2-sol": p(2, 10, 0.1),
-  "gpt-6.1-sol": p(2, 10, 0.1),
-  "gpt-6-sol": p(2, 10, 0.2),
-  "gpt-6.1-terra": p(1, 5, 0.05),
-  "gpt-6-luna": p(0.1, 0.5, 0.01),
-  "gpt-6-cyber": p(20, 100, 2.0),
-  "gpt-5.6-sol": p(5, 30, 0.5),
-  "gpt-5.6-terra": p(2, 12, 0.2),
-  "gpt-5.6-luna": p(0.2, 1.2, 0.02),
-  "gpt-5.5": flatWrite(5, 30, 0.5),
-  "gpt-5.5-pro": flatWrite(30, 180),
-  "gpt-5.4": flatWrite(2.5, 15, 0.25),
-  "gpt-5.4-pro": flatWrite(30, 180),
-  "gpt-5.4-mini": flatWrite(0.75, 4.5, 0.075),
-  "gpt-5.4-nano": flatWrite(0.2, 1.25, 0.02),
-  "gpt-5.3-codex": flatWrite(1.75, 14, 0.175),
-  "gpt-5.2": flatWrite(1.75, 14, 0.175),
-  "gpt-5.2-pro": flatWrite(21, 168),
-  "gpt-5.1": flatWrite(1.25, 10, 0.125),
-  "gpt-4.1": flatWrite(2, 8, 0.5),
-  "gpt-4.1-mini": flatWrite(0.4, 1.6, 0.1),
-  "gpt-4o": flatWrite(2.5, 10, 1.25),
-  "gpt-4o-mini": flatWrite(0.15, 0.6, 0.075),
+  ...BASE_PRICES,
+  ...Object.fromEntries(Object.entries(FAST_FACTORS).map(([id, k]) => [`${id}-fast`, times(BASE_PRICES[id], k)])),
 };
 
 // What may follow a priced id and still name the same model at the same
@@ -114,6 +159,8 @@ const SNAPSHOT = /^(?:(?:[-@]\d{8})?(?:-v\d+(?::\d+)?)?|-\d{4}-\d{2}-\d{2})$/;
 
 const KEYS = Object.keys(MODEL_PRICES).sort((a, b) => b.length - a.length);
 
+const keyFor = (id: string) => KEYS.find((k) => id.startsWith(k) && SNAPSHOT.test(id.slice(k.length)));
+
 export function priceForModel(model: string): ModelPrice | null {
   const id = model
     .trim()
@@ -124,8 +171,13 @@ export function priceForModel(model: string): ModelPrice | null {
     // routed or not (anthropic.…, us.anthropic.…, us-gov.anthropic.…, openai.…)
     .replace(/^(?:openai|anthropic)\//, "")
     .replace(/^(?:[a-z]+(?:-[a-z]+)?\.)?(?:anthropic|openai)\./, "");
-  const key = KEYS.find((k) => id.startsWith(k) && SNAPSHOT.test(id.slice(k.length)));
-  return key ? MODEL_PRICES[key] : null;
+  const key = keyFor(id);
+  if (key) return MODEL_PRICES[key];
+  // Fast usage of a model with no published fast price (or one that ran at
+  // standard speed after all): its standard price, understated rather than
+  // dropped.
+  const base = id.endsWith("-fast") ? keyFor(id.slice(0, -"-fast".length)) : undefined;
+  return base ? MODEL_PRICES[base] : null;
 }
 
 export interface TokenCounts {
@@ -133,6 +185,7 @@ export interface TokenCounts {
   outputTokens?: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  cacheWriteLongTokens?: number;
 }
 
 export interface CostEstimate {
@@ -155,6 +208,7 @@ export function estimateCost(usage: Record<string, TokenCounts> | null | undefin
       ((u.inputTokens ?? 0) * price.input +
         (u.outputTokens ?? 0) * price.output +
         (u.cacheWriteTokens ?? 0) * price.cacheWrite +
+        (u.cacheWriteLongTokens ?? 0) * price.cacheWriteLong +
         (u.cacheReadTokens ?? 0) * price.cacheRead) /
       1_000_000;
   }

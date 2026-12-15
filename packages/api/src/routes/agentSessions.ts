@@ -121,6 +121,7 @@ const usage = z.object({
   outputTokens: z.number().int().nonnegative().optional(),
   cacheReadTokens: z.number().int().nonnegative().optional(),
   cacheWriteTokens: z.number().int().nonnegative().optional(),
+  cacheWriteLongTokens: z.number().int().nonnegative().optional(),
 });
 
 const importSchema = z.object({

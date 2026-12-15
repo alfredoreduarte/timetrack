@@ -760,7 +760,7 @@ export function buildMcpServer(ctx: ServiceContext): McpServer {
     "report_usage",
     {
       description:
-        "Report your token usage for a timer, per model (cumulative totals with mode=replace, the default). TimeTrack computes the API-equivalent cost, which projects can pass through to the client. inputTokens counts uncached input only: put cache reads and cache writes in their own fields, never also in inputTokens (OpenAI's input_tokens includes both: subtract them). Report fast-mode usage under the model id plus \"-fast\".",
+        "Report your token usage for a timer, per model (cumulative totals with mode=replace, the default). TimeTrack computes the API-equivalent cost, which projects can pass through to the client. inputTokens counts uncached input only: put cache reads and cache writes in their own fields (cacheWriteTokens for the default lifetime: Claude's 5 minutes, OpenAI's 30; cacheWriteLongTokens for Claude's 1 hour or OpenAI's 12), never also in inputTokens (OpenAI's input_tokens includes them: subtract them). Report fast-mode (OpenAI: Fast tier) usage under the model id plus \"-fast\".",
       inputSchema: {
         timerId: id("Timer"),
         usage: z.record(
@@ -770,6 +770,7 @@ export function buildMcpServer(ctx: ServiceContext): McpServer {
             outputTokens: z.number().int().nonnegative().optional(),
             cacheReadTokens: z.number().int().nonnegative().optional(),
             cacheWriteTokens: z.number().int().nonnegative().optional(),
+            cacheWriteLongTokens: z.number().int().nonnegative().optional(),
           })
         ).describe('e.g. {"claude-opus-5-5": {"inputTokens": 12000, "outputTokens": 3400}}'),
         mode: z.enum(["replace", "add"]).optional(),
