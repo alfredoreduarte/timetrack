@@ -63,6 +63,7 @@ const tokenCounts = z
     outputTokens: z.number().int().nonnegative().optional(),
     cacheReadTokens: z.number().int().nonnegative().optional(),
     cacheWriteTokens: z.number().int().nonnegative().optional(),
+    cacheWriteLongTokens: z.number().int().nonnegative().optional(),
   })
   .strict();
 const usageSchema = z
@@ -190,9 +191,11 @@ router.post(
  *     summary: Report the agent's token usage per model (API-equivalent cost is computed)
  *     description: |
  *       inputTokens counts uncached input only; cache reads and writes go in
- *       cacheReadTokens and cacheWriteTokens, never also in inputTokens
- *       (OpenAI's input_tokens includes both). Report fast-mode usage under
- *       the model id plus "-fast".
+ *       cacheReadTokens, cacheWriteTokens (the default lifetime: Claude's 5
+ *       minutes, OpenAI's 30) and cacheWriteLongTokens (Claude's 1 hour,
+ *       OpenAI's 12), never also in inputTokens (OpenAI's input_tokens
+ *       includes them). Report fast-mode (OpenAI: Fast tier) usage under the
+ *       model id plus "-fast".
  *     tags: [Timers]
  */
 router.post(

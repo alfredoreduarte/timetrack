@@ -71,3 +71,18 @@ describe("pricing review: costs follow today's price table", () => {
     expect(sheet.projects[0].costs.map((c: { costUsd: number }) => c.costUsd)).toEqual([2.5]);
   });
 });
+
+describe("pricing review: long-lived cache writes", () => {
+  it("takes 1-hour cache writes in a usage report and prices them at 2x input", async () => {
+    const { auth } = await createUser();
+    const t = await api().post("/timers").set(auth).send({});
+    const res = await api()
+      .post(`/timers/${t.body.timer.id}/usage`)
+      .set(auth)
+      .send({ usage: { "claude-opus-5-5": { cacheWriteTokens: 1_000_000, cacheWriteLongTokens: 1_000_000 } } });
+    expect(res.status).toBe(200);
+    // 5 + 8
+    expect(res.body.costUsd).toBeCloseTo(13);
+    expect((await api().post(`/timers/${t.body.timer.id}/usage`).set(auth).send({ usage: { x: { cacheWriteLongTokens: -1 } } })).status).toBe(400);
+  });
+});

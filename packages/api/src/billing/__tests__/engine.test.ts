@@ -145,7 +145,7 @@ describe("timezone helpers", () => {
 
 describe("pricing", () => {
   it("resolves dated, suffixed and platform-prefixed model ids", () => {
-    expect(priceForModel("claude-opus-5-5")).toMatchObject({ input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 });
+    expect(priceForModel("claude-opus-5-5")).toEqual({ input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5, cacheWriteLong: 8 });
     expect(priceForModel("claude-sonnet-4-5-20250929")).toMatchObject({ input: 3 });
     expect(priceForModel("claude-opus-4-6[1m]")).toMatchObject({ input: 5 });
     expect(priceForModel("anthropic.claude-haiku-4-5")).toMatchObject({ input: 1 });
@@ -169,15 +169,25 @@ describe("pricing", () => {
     expect(priceForModel("claude-fable-5-2")).toMatchObject({ input: 8, output: 40, cacheRead: 0.2 });
     expect(priceForModel("claude-sonnet-5-5")).toMatchObject({ input: 2, cacheRead: 0.1 });
     expect(priceForModel("gpt-5.4-mini")).toMatchObject({ input: 0.75 });
-    for (const id of ["claude-fable-5-9", "claude-opus-4-9", "claude-sonnet-5-5-fast", "gpt-5.1-codex-mini", "gpt-5.4-turbo", "gpt-6.3-astra-x"]) {
+    for (const id of ["claude-fable-5-9", "claude-opus-4-9", "gpt-5.1-codex-mini", "gpt-5.1-codex-mini-fast", "gpt-5.4-turbo", "gpt-6.3-astra-x"]) {
       expect(priceForModel(id)).toBeNull();
     }
   });
 
-  it("prices Claude fast mode at its premium, with the model's cache multipliers", () => {
-    expect(priceForModel("claude-opus-5-5-fast")).toEqual({ input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 });
-    expect(priceForModel("claude-fable-5-2-fast")).toEqual({ input: 16, output: 80, cacheRead: 0.4, cacheWrite: 20 });
+  it("prices fast usage with no published fast price at the model's standard price", () => {
+    expect(priceForModel("claude-opus-4-7-fast")).toBe(priceForModel("claude-opus-4-7"));
+    expect(priceForModel("gpt-6-cyber-fast")).toBe(priceForModel("gpt-6-cyber"));
+  });
+
+  it("prices Claude fast mode and OpenAI's Fast tier at their published premiums", () => {
+    expect(priceForModel("claude-opus-5-5-fast")).toEqual({ input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10, cacheWriteLong: 16 });
+    expect(priceForModel("claude-fable-5-2-fast")).toEqual({ input: 16, output: 80, cacheRead: 0.4, cacheWrite: 20, cacheWriteLong: 32 });
     expect(priceForModel("claude-opus-5-fast")).toMatchObject({ input: 10, cacheRead: 1 });
+    // OpenAI's Fast table: 30-minute and 12-hour writes included
+    expect(priceForModel("gpt-6-sol-fast")).toEqual({ input: 4, output: 20, cacheRead: 0.4, cacheWrite: 5, cacheWriteLong: 10 });
+    expect(priceForModel("gpt-5.6-luna-fast")).toEqual({ input: 0.4, output: 2.4, cacheRead: 0.04, cacheWrite: 0.5, cacheWriteLong: 1 });
+    expect(priceForModel("gpt-5.5-fast")).toEqual({ input: 12.5, output: 75, cacheRead: 1.25, cacheWrite: 12.5, cacheWriteLong: 12.5 });
+    expect(priceForModel("gpt-5.4-fast")).toMatchObject({ input: 5, output: 30, cacheRead: 0.5 });
   });
 
   it("prices stored usage at today's table, else keeps the stored cost", () => {
@@ -190,12 +200,13 @@ describe("pricing", () => {
 
   it("prices OpenAI cache writes by model generation", () => {
     // GPT-5.6 and GPT-6: a 30-minute cache write is 1.25x input
-    expect(priceForModel("gpt-6.3-astra")).toEqual({ input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 });
-    expect(priceForModel("gpt-5.6-luna")).toMatchObject({ cacheWrite: 0.25 });
+    // 12-hour writes at 2.5x
+    expect(priceForModel("gpt-6.3-astra")).toEqual({ input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10, cacheWriteLong: 20 });
+    expect(priceForModel("gpt-5.6-luna")).toMatchObject({ cacheWrite: 0.25, cacheWriteLong: 0.5 });
     // Earlier models charge nothing extra to write the cache
-    expect(priceForModel("gpt-5.3-codex")).toEqual({ input: 1.75, output: 14, cacheRead: 0.175, cacheWrite: 1.75 });
+    expect(priceForModel("gpt-5.3-codex")).toEqual({ input: 1.75, output: 14, cacheRead: 0.175, cacheWrite: 1.75, cacheWriteLong: 1.75 });
     // No cached-input price: cache reads bill as input
-    expect(priceForModel("gpt-5.5-pro")).toEqual({ input: 30, output: 180, cacheRead: 30, cacheWrite: 30 });
+    expect(priceForModel("gpt-5.5-pro")).toEqual({ input: 30, output: 180, cacheRead: 30, cacheWrite: 30, cacheWriteLong: 30 });
   });
 
   it("keeps every table entry reachable and sane", () => {
@@ -203,6 +214,7 @@ describe("pricing", () => {
       expect(priceForModel(id)).toBe(price);
       expect(price.cacheRead).toBeLessThanOrEqual(price.input);
       expect(price.cacheWrite).toBeGreaterThanOrEqual(price.input);
+      expect(price.cacheWriteLong).toBeGreaterThanOrEqual(price.cacheWrite);
       expect(price.output).toBeGreaterThan(price.input);
     }
   });
@@ -214,6 +226,8 @@ describe("pricing", () => {
     });
     // 4 + 2 + 2 + 1 = 9
     expect(r.costUsd).toBeCloseTo(9);
+    // 1-hour writes at 2x input
+    expect(estimateCost({ "claude-opus-5-5": { cacheWriteTokens: 1_000_000, cacheWriteLongTokens: 1_000_000 } }).costUsd).toBeCloseTo(13);
     expect(r.unpricedModels).toEqual(["mystery-model"]);
   });
 

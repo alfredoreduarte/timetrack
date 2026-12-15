@@ -899,7 +899,7 @@ export async function addTimerNote(ctx: ServiceContext, timerId: string, body: s
   return note;
 }
 
-const TOKEN_FIELDS = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens"] as const;
+const TOKEN_FIELDS = ["inputTokens", "outputTokens", "cacheReadTokens", "cacheWriteTokens", "cacheWriteLongTokens"] as const;
 export const MAX_MODELS_PER_TIMER = 20;
 
 /** Bounds every usage record (live or imported): model count, names, counts. */

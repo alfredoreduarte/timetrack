@@ -137,6 +137,9 @@ const sessionFor = (id) => {
 // https://user:TOKEN@host/... clones: the credentials never leave the machine.
 const stripCredentials = (remote) => remote.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/@]*@/i, "$1");
 
+/** Fast mode costs more: TimeTrack prices it as the model id plus "-fast". */
+const fastKey = (model, fast) => (fast && !model.endsWith("-fast") ? `${model}-fast` : model);
+
 /** Adds a transcript's activity to `sessions` (only for `only`'s ids when given). */
 async function readTranscript(file, only) {
   // Streamed: transcripts can be hundreds of MB.
@@ -176,13 +179,16 @@ async function readTranscript(file, only) {
         const dedupe = `${m.id || ""}:${o.requestId || ""}`;
         if (s.seen.has(dedupe)) continue;
         s.seen.add(dedupe);
-        // Fast mode costs more: TimeTrack prices it as the model id plus "-fast".
-        const model = m.usage.speed === "fast" ? `${m.model}-fast` : m.model;
-        const u = (s.usage[model] ||= { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
+        const model = fastKey(m.model, m.usage.speed === "fast");
+        const u = (s.usage[model] ||= { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, cacheWriteLongTokens: 0 });
         u.inputTokens += count(m.usage.input_tokens);
         u.outputTokens += count(m.usage.output_tokens);
         u.cacheReadTokens += count(m.usage.cache_read_input_tokens);
-        u.cacheWriteTokens += count(m.usage.cache_creation_input_tokens);
+        // 1-hour cache writes cost more than 5-minute ones: kept apart.
+        const cc = m.usage.cache_creation;
+        const long = count(cc && cc.ephemeral_1h_input_tokens);
+        u.cacheWriteTokens += Math.max(0, count(m.usage.cache_creation_input_tokens) - long);
+        u.cacheWriteLongTokens += long;
       }
     }
   } catch {
@@ -241,6 +247,9 @@ async function readCodexRollout(file, only) {
   }
   let s = null;
   let model = null;
+  // The thread's service tier: "priority" is Codex's Fast tier (the default
+  // on some models), billed at the Fast prices.
+  let fast = false;
   let previous = null;
   let recordsStarted = false;
   const fromRecords = {};
@@ -275,6 +284,9 @@ async function readCodexRollout(file, only) {
         }
       } else if (o.type === "turn_context" && typeof p.model === "string" && p.model) {
         model = p.model;
+      } else if (o.type === "event_msg" && p.type === "thread_settings_applied") {
+        const settings = typeof p.thread_settings === "object" && p.thread_settings !== null ? p.thread_settings : {};
+        fast = settings.service_tier === "priority" || settings.service_tier === "fast";
       } else if (o.type === "token_usage_record" && typeof p.usage === "object" && p.usage !== null) {
         recordsStarted = true;
         if (typeof p.response_id === "string" && p.response_id) {
@@ -282,7 +294,7 @@ async function readCodexRollout(file, only) {
           if (s.seen.has(key)) continue;
           s.seen.add(key);
         }
-        if (model) addCodexUsage(fromRecords, model, codexTokens(p.usage));
+        if (model) addCodexUsage(fromRecords, fastKey(model, fast), codexTokens(p.usage));
       } else if (o.type === "event_msg" && p.type === "token_count") {
         const info = typeof p.info === "object" && p.info !== null ? p.info : {};
         if (typeof info.total_token_usage !== "object" || info.total_token_usage === null) continue;
@@ -293,7 +305,7 @@ async function readCodexRollout(file, only) {
           ? Object.fromEntries(CODEX_TOKEN_FIELDS.map((f) => [f, total[f] - previous[f]]))
           : (last ?? total);
         previous = total;
-        if (model && !recordsStarted) addCodexUsage(fromTotals, model, added);
+        if (model && !recordsStarted) addCodexUsage(fromTotals, fastKey(model, fast), added);
       }
     }
   } catch {

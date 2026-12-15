@@ -50,6 +50,7 @@ export interface TokenUsage {
   outputTokens?: number;
   cacheReadTokens?: number;
   cacheWriteTokens?: number;
+  cacheWriteLongTokens?: number;
 }
 
 export interface ImportSessionInput {

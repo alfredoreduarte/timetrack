@@ -51,7 +51,54 @@ type CostSegmentRow = {
   beforeMs: number;
   totalMs: number;
 };
-type CostSegmentQueryRow = Omit<CostSegmentRow, "costUsd"> & { costUsd: number | null; usage: unknown };
+
+/**
+ * This sheet's segments of timers with an AI cost, each with its timer's
+ * cost at today's prices (see PRICING_AS_OF on the sheet). Each such timer
+ * lays all its segments end to end: client by client, each client's in start
+ * order. For each segment: where it begins on that tracked-time line, and the
+ * line's length.
+ */
+async function costSegmentsFor(userId: string, timerIds: string[], entryIds: string[], now: Date): Promise<CostSegmentRow[]> {
+  // Priced once per timer, from its usage (or its stored cost when it has none).
+  const timers = await prisma.$queryRaw<Array<{ id: string; usage: unknown; costUsd: number | null }>>`
+    SELECT t.id, t.usage, t.cost_usd AS "costUsd"
+    FROM timers t
+    JOIN unnest(${timerIds}::text[]) AS s(id) ON s.id = t.id
+    WHERE t.user_id = ${userId} AND (t.cost_usd > 0 OR t.usage IS NOT NULL)`;
+  const costByTimer = new Map<string, number>();
+  for (const t of timers) {
+    const cost = currentCost(t.usage, t.costUsd) ?? 0;
+    if (cost > 0) costByTimer.set(t.id, cost);
+  }
+  if (costByTimer.size === 0) return [];
+  const costTimerIds = Array.from(costByTimer.keys());
+  const rows = await prisma.$queryRaw<Array<Omit<CostSegmentRow, "costUsd">>>`
+    WITH ct AS (
+      SELECT t.id, t.project_id, t.agent, t.description
+      FROM timers t
+      JOIN unnest(${costTimerIds}::text[]) AS s(id) ON s.id = t.id
+      WHERE t.user_id = ${userId}
+    ), placed AS (
+      SELECT e.id, e.timer_id,
+        SUM(d.ms) OVER w - d.ms AS before_ms,
+        SUM(d.ms) OVER (PARTITION BY e.timer_id) AS total_ms
+      FROM time_entries e
+      JOIN ct ON ct.id = e.timer_id
+      CROSS JOIN LATERAL (
+        SELECT GREATEST(0, EXTRACT(EPOCH FROM (
+          CASE WHEN e."isRunning" OR e."endTime" IS NULL THEN (${now}::timestamptz AT TIME ZONE 'UTC') ELSE e."endTime" END
+          - e."startTime")) * 1000) AS ms
+      ) d
+      WINDOW w AS (PARTITION BY e.timer_id ORDER BY e."projectId" NULLS LAST, e."startTime", e.id ROWS UNBOUNDED PRECEDING)
+    )
+    SELECT ct.id AS "timerId", ct.project_id AS "projectId", ct.agent, ct.description,
+      p.id AS "entryId", p.before_ms::float8 AS "beforeMs", p.total_ms::float8 AS "totalMs"
+    FROM placed p
+    JOIN unnest(${entryIds}::text[]) AS q(id) ON q.id = p.id
+    JOIN ct ON ct.id = p.timer_id`;
+  return rows.map((r) => ({ ...r, costUsd: costByTimer.get(r.timerId)! }));
+}
 
 /** What a client view keeps of the policy when amounts are hidden. */
 export type PublicPolicy = { overlapMode: OverlapMode };
@@ -350,7 +397,7 @@ export async function buildTimesheet(
   // Ids go in as one array joined with unnest(), so the plan stays a hash
   // join however often a pooled connection reuses the statement.
   const entryIds = entries.map((e) => e.id);
-  const [notes, costSegmentRows] = await Promise.all([
+  const [notes, costSegments] = await Promise.all([
     // A note is stored with the segment it was written on.
     showNotes
       ? prisma.$queryRaw<Array<{ entryId: string; body: string; createdAt: Date }>>`
@@ -360,36 +407,7 @@ export async function buildTimesheet(
           WHERE n.user_id = ${userId}
           ORDER BY n.created_at ASC, n.id ASC`
       : Promise.resolve([] as Array<{ entryId: string; body: string; createdAt: Date }>),
-    // Each timer with a cost lays all its segments end to end: client by
-    // client, each client's in start order. For this sheet's segments: where
-    // each begins on that tracked-time line, and the line's length.
-    anyCosts
-      ? prisma.$queryRaw<CostSegmentQueryRow[]>`
-          WITH ct AS (
-            SELECT t.id, t.project_id, t.agent, t.description, t.cost_usd, t.usage
-            FROM timers t
-            JOIN unnest(${timerIds}::text[]) AS s(id) ON s.id = t.id
-            WHERE t.user_id = ${userId} AND (t.cost_usd > 0 OR t.usage IS NOT NULL)
-          ), placed AS (
-            SELECT e.id, e.timer_id,
-              SUM(d.ms) OVER w - d.ms AS before_ms,
-              SUM(d.ms) OVER (PARTITION BY e.timer_id) AS total_ms
-            FROM time_entries e
-            JOIN ct ON ct.id = e.timer_id
-            CROSS JOIN LATERAL (
-              SELECT GREATEST(0, EXTRACT(EPOCH FROM (
-                CASE WHEN e."isRunning" OR e."endTime" IS NULL THEN (${now}::timestamptz AT TIME ZONE 'UTC') ELSE e."endTime" END
-                - e."startTime")) * 1000) AS ms
-            ) d
-            WINDOW w AS (PARTITION BY e.timer_id ORDER BY e."projectId" NULLS LAST, e."startTime", e.id ROWS UNBOUNDED PRECEDING)
-          )
-          SELECT ct.id AS "timerId", ct.project_id AS "projectId", ct.agent, ct.description,
-            ct.cost_usd AS "costUsd", ct.usage, p.id AS "entryId",
-            p.before_ms::float8 AS "beforeMs", p.total_ms::float8 AS "totalMs"
-          FROM placed p
-          JOIN unnest(${entryIds}::text[]) AS q(id) ON q.id = p.id
-          JOIN ct ON ct.id = p.timer_id`
-      : Promise.resolve([] as CostSegmentQueryRow[]),
+    anyCosts ? costSegmentsFor(userId, timerIds, entryIds, now) : Promise.resolve([] as CostSegmentRow[]),
   ]);
   const notesByEntry = new Map<string, Array<{ createdAt: Date; body: string }>>();
   for (const n of notes) {
@@ -397,16 +415,6 @@ export async function buildTimesheet(
     if (!list) notesByEntry.set(n.entryId, (list = []));
     list.push({ createdAt: n.createdAt, body: n.body });
   }
-  // Priced from each timer's usage at today's prices (see PRICING_AS_OF on
-  // the sheet), once per timer.
-  const costByTimer = new Map<string, number>();
-  const costSegments: CostSegmentRow[] = costSegmentRows
-    .map(({ usage, ...row }) => {
-      let costUsd = costByTimer.get(row.timerId);
-      if (costUsd === undefined) costByTimer.set(row.timerId, (costUsd = currentCost(usage, row.costUsd) ?? 0));
-      return { ...row, costUsd };
-    })
-    .filter((row) => row.costUsd > 0);
   const costSegmentById = new Map(costSegments.map((c) => [c.entryId, c]));
 
   const groups = new Map<string, typeof entries>();
