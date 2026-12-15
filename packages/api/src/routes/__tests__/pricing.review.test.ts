@@ -1,0 +1,73 @@
+import { prisma } from "../../utils/database";
+import { api, resetDb, createUser, createProject, disconnect } from "../../test/helpers";
+
+beforeEach(resetDb);
+afterAll(disconnect);
+
+const span: [string, string] = ["2026-03-02T09:00:00Z", "2026-03-02T09:20:00Z"];
+const RANGE = "startDate=2026-03-01T00:00:00Z&endDate=2026-03-08T00:00:00Z&format=json";
+
+describe("pricing review: Codex imports from older importers", () => {
+  const codexUsage = { "gpt-6.1-terra": { inputTokens: 200_000, cacheReadTokens: 1_000_000, cacheWriteTokens: 100_000, outputTokens: 50_000 } };
+  const importOne = (auth: Record<string, string>, sessionKey: string, agent: string, usageVersion?: number) =>
+    api()
+      .post("/agent-sessions/import")
+      .set(auth)
+      .send({ ...(usageVersion ? { usageVersion } : {}), sessions: [{ sessionKey, agent, spans: [span], usage: codexUsage }] });
+
+  it("takes double-counted cache writes out of a legacy Codex payload's input", async () => {
+    const { auth } = await createUser();
+    expect((await importOne(auth, "legacy", "codex")).status).toBe(200);
+    const t = await prisma.timer.findFirstOrThrow({ where: { sessionKey: "legacy" } });
+    expect((t.usage as Record<string, { inputTokens: number }>)["gpt-6.1-terra"].inputTokens).toBe(100_000);
+    // 0.1 + 0.05 + 0.125 + 0.25
+    expect(t.costUsd).toBeCloseTo(0.525);
+  });
+
+  it("keeps a current importer's Codex payload and other agents' payloads as sent", async () => {
+    const { auth } = await createUser();
+    await importOne(auth, "current", "codex", 2);
+    await importOne(auth, "claude", "claude_code");
+    for (const key of ["current", "claude"]) {
+      const t = await prisma.timer.findFirstOrThrow({ where: { sessionKey: key } });
+      expect((t.usage as Record<string, { inputTokens: number }>)["gpt-6.1-terra"].inputTokens).toBe(200_000);
+    }
+  });
+});
+
+describe("pricing review: costs follow today's price table", () => {
+  it("prices a timer's stored usage on read, so the sheet matches its pricing date", async () => {
+    const { user, auth } = await createUser();
+    const p = await createProject(user.id, { name: "Acme", hourlyRate: 100, includeAiCosts: true });
+    const usage = { "claude-fable-5-2": { inputTokens: 200_000, outputTokens: 300_000, cacheReadTokens: 40_000_000, cacheWriteTokens: 2_000_000 } };
+    await api()
+      .post("/agent-sessions/import")
+      .set(auth)
+      .send({ usageVersion: 2, sessions: [{ sessionKey: "fable", agent: "claude_code", projectId: p.id, spans: [span], usage }] });
+    const timer = await prisma.timer.findFirstOrThrow({ where: { sessionKey: "fable" } });
+    // A cost stored under an older table (Fable 5.2 priced as Fable 5).
+    await prisma.timer.update({ where: { id: timer.id }, data: { costUsd: 82 } });
+
+    // 1.6 + 12 + 8 + 20
+    const view = await api().get(`/timers/${timer.id}`).set(auth);
+    expect(view.body.timer.costUsd).toBeCloseTo(41.6);
+    const sheet = (await api().get(`/reports/timesheet?${RANGE}`).set(auth)).body.timesheet;
+    expect(sheet.projects[0].costs.map((c: { costUsd: number }) => c.costUsd)).toEqual([41.6]);
+  });
+
+  it("shows a cost line for usage priced after it was stored, and none for usage with no price", async () => {
+    const { user, auth } = await createUser();
+    const p = await createProject(user.id, { name: "Acme", hourlyRate: 100, includeAiCosts: true });
+    const send = (sessionKey: string, model: string) =>
+      api()
+        .post("/agent-sessions/import")
+        .set(auth)
+        .send({ usageVersion: 2, sessions: [{ sessionKey, agent: "codex", projectId: p.id, spans: [span], usage: { [model]: { inputTokens: 1_000_000 } } }] });
+    await send("priced", "gpt-5.4");
+    await send("unpriced", "gpt-5.1-codex-mini");
+    // Stored before this table priced OpenAI models.
+    await prisma.timer.updateMany({ data: { costUsd: 0 } });
+    const sheet = (await api().get(`/reports/timesheet?${RANGE}`).set(auth)).body.timesheet;
+    expect(sheet.projects[0].costs.map((c: { costUsd: number }) => c.costUsd)).toEqual([2.5]);
+  });
+});

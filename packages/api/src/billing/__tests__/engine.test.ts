@@ -1,6 +1,6 @@
 import { billProject, effectiveRate, unionMs, BillingPolicy, BillableEntry } from "../engine";
 import { localDateKey, midnightsBetween, startOfLocalDay } from "../time";
-import { estimateCost, MODEL_PRICES, priceForModel } from "../pricing";
+import { currentCost, estimateCost, MODEL_PRICES, priceForModel } from "../pricing";
 
 const T0 = Date.UTC(2026, 2, 2, 9, 0, 0); // Mon 2026-03-02 09:00Z
 const at = (min: number) => new Date(T0 + min * 60_000);
@@ -155,6 +155,11 @@ describe("pricing", () => {
     expect(priceForModel(" Claude-Opus-4-1 ")).toMatchObject({ input: 15 });
     expect(priceForModel("gpt-5.4-2026-03-05")).toMatchObject({ input: 2.5 });
     expect(priceForModel("openai/gpt-5.4")).toMatchObject({ input: 2.5 });
+    expect(priceForModel("us-gov.anthropic.claude-sonnet-4-5-20250929-v1:0")).toMatchObject({ input: 3 });
+    // Codex on Amazon Bedrock
+    expect(priceForModel("openai.gpt-6.1-terra")).toMatchObject({ input: 1 });
+    expect(priceForModel("us.openai.gpt-6.3-astra")).toMatchObject({ input: 8 });
+    expect(priceForModel("global.openai.gpt-6-astra")).toMatchObject({ input: 10 });
     // opus-5 must not swallow opus-5-5
     expect(priceForModel("claude-opus-5")).toMatchObject({ input: 5 });
     expect(priceForModel("gpt-5")).toBeNull();
@@ -164,9 +169,23 @@ describe("pricing", () => {
     expect(priceForModel("claude-fable-5-2")).toMatchObject({ input: 8, output: 40, cacheRead: 0.2 });
     expect(priceForModel("claude-sonnet-5-5")).toMatchObject({ input: 2, cacheRead: 0.1 });
     expect(priceForModel("gpt-5.4-mini")).toMatchObject({ input: 0.75 });
-    for (const id of ["claude-fable-5-9", "claude-opus-4-9", "claude-opus-5-5-fast", "gpt-5.1-codex-mini", "gpt-5.4-turbo", "gpt-6.3-astra-x"]) {
+    for (const id of ["claude-fable-5-9", "claude-opus-4-9", "claude-sonnet-5-5-fast", "gpt-5.1-codex-mini", "gpt-5.4-turbo", "gpt-6.3-astra-x"]) {
       expect(priceForModel(id)).toBeNull();
     }
+  });
+
+  it("prices Claude fast mode at its premium, with the model's cache multipliers", () => {
+    expect(priceForModel("claude-opus-5-5-fast")).toEqual({ input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 });
+    expect(priceForModel("claude-fable-5-2-fast")).toEqual({ input: 16, output: 80, cacheRead: 0.4, cacheWrite: 20 });
+    expect(priceForModel("claude-opus-5-fast")).toMatchObject({ input: 10, cacheRead: 1 });
+  });
+
+  it("prices stored usage at today's table, else keeps the stored cost", () => {
+    expect(currentCost({ "claude-opus-5-5": { inputTokens: 1_000_000 } }, 99)).toBe(4);
+    expect(currentCost({ "mystery-model": { inputTokens: 1_000_000 } }, 99)).toBe(0);
+    expect(currentCost(null, 45)).toBe(45);
+    expect(currentCost([], 45)).toBe(45);
+    expect(currentCost(null, null)).toBeNull();
   });
 
   it("prices OpenAI cache writes by model generation", () => {
