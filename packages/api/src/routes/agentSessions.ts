@@ -124,11 +124,16 @@ const usage = z.object({
   cacheWriteLongTokens: z.number().int().nonnegative().optional(),
 });
 
+/**
+ * The usage format this server reads. 2: inputTokens excludes cache reads
+ * and writes for every agent, and cacheWriteLongTokens is taken.
+ */
+const USAGE_VERSION = 2;
+
 const importSchema = z.object({
   dryRun: z.boolean().optional(),
-  // 2: inputTokens excludes cache reads and writes for every agent. Absent
-  // (importers before plugin 1.3.1): Codex sessions' inputTokens still
-  // include their cache writes.
+  // Absent (importers before plugin 1.3.1): Codex sessions' inputTokens
+  // still include their cache writes.
   usageVersion: z.number().int().optional(),
   // Import only activity after the last AI work tracked some other way.
   afterTrackedWork: z.boolean().optional(),
@@ -202,6 +207,20 @@ function withoutDoubleCountedCacheWrites(sessions: ImportSession[], usageVersion
  *           wrote its daily import budget; import the rest tomorrow. No code:
  *           the hourly request cap.
  */
+/**
+ * @swagger
+ * /agent-sessions/import:
+ *   get:
+ *     summary: The usage format imports can send (importers check it first)
+ *     tags: [Agents]
+ *     responses:
+ *       200:
+ *         description: "{ usageVersion: 2 }"
+ */
+router.get("/import", (_req, res) => {
+  res.json({ usageVersion: USAGE_VERSION });
+});
+
 router.post(
   "/import",
   importLimiter,

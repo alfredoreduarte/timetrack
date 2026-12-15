@@ -86,3 +86,13 @@ describe("pricing review: long-lived cache writes", () => {
     expect((await api().post(`/timers/${t.body.timer.id}/usage`).set(auth).send({ usage: { x: { cacheWriteLongTokens: -1 } } })).status).toBe(400);
   });
 });
+
+describe("pricing review: importers learn the usage format", () => {
+  it("tells an importer which usage format imports take", async () => {
+    const { auth } = await createUser();
+    const res = await api().get("/agent-sessions/import").set(auth);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ usageVersion: 2 });
+    expect((await api().get("/agent-sessions/import")).status).toBe(401);
+  });
+});
