@@ -1,6 +1,6 @@
 import { billProject, effectiveRate, unionMs, BillingPolicy, BillableEntry } from "../engine";
 import { localDateKey, midnightsBetween, startOfLocalDay } from "../time";
-import { estimateCost, priceForModel } from "../pricing";
+import { estimateCost, MODEL_PRICES, priceForModel } from "../pricing";
 
 const T0 = Date.UTC(2026, 2, 2, 9, 0, 0); // Mon 2026-03-02 09:00Z
 const at = (min: number) => new Date(T0 + min * 60_000);
@@ -145,13 +145,47 @@ describe("timezone helpers", () => {
 
 describe("pricing", () => {
   it("resolves dated, suffixed and platform-prefixed model ids", () => {
-    expect(priceForModel("claude-opus-5-5")).toMatchObject({ input: 4, output: 20, cacheRead: 0.2 });
+    expect(priceForModel("claude-opus-5-5")).toMatchObject({ input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5 });
     expect(priceForModel("claude-sonnet-4-5-20250929")).toMatchObject({ input: 3 });
     expect(priceForModel("claude-opus-4-6[1m]")).toMatchObject({ input: 5 });
     expect(priceForModel("anthropic.claude-haiku-4-5")).toMatchObject({ input: 1 });
+    expect(priceForModel("us.anthropic.claude-sonnet-4-5-20250929-v1:0")).toMatchObject({ input: 3 });
+    expect(priceForModel("claude-opus-4-5@20251101")).toMatchObject({ input: 5 });
+    expect(priceForModel("claude-opus-4-20250514")).toMatchObject({ input: 15 });
+    expect(priceForModel(" Claude-Opus-4-1 ")).toMatchObject({ input: 15 });
+    expect(priceForModel("gpt-5.4-2026-03-05")).toMatchObject({ input: 2.5 });
+    expect(priceForModel("openai/gpt-5.4")).toMatchObject({ input: 2.5 });
     // opus-5 must not swallow opus-5-5
     expect(priceForModel("claude-opus-5")).toMatchObject({ input: 5 });
     expect(priceForModel("gpt-5")).toBeNull();
+  });
+
+  it("never prices a model as an older one whose id it extends", () => {
+    expect(priceForModel("claude-fable-5-2")).toMatchObject({ input: 8, output: 40, cacheRead: 0.2 });
+    expect(priceForModel("claude-sonnet-5-5")).toMatchObject({ input: 2, cacheRead: 0.1 });
+    expect(priceForModel("gpt-5.4-mini")).toMatchObject({ input: 0.75 });
+    for (const id of ["claude-fable-5-9", "claude-opus-4-9", "claude-opus-5-5-fast", "gpt-5.1-codex-mini", "gpt-5.4-turbo", "gpt-6.3-astra-x"]) {
+      expect(priceForModel(id)).toBeNull();
+    }
+  });
+
+  it("prices OpenAI cache writes by model generation", () => {
+    // GPT-5.6 and GPT-6: a 30-minute cache write is 1.25x input
+    expect(priceForModel("gpt-6.3-astra")).toEqual({ input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10 });
+    expect(priceForModel("gpt-5.6-luna")).toMatchObject({ cacheWrite: 0.25 });
+    // Earlier models charge nothing extra to write the cache
+    expect(priceForModel("gpt-5.3-codex")).toEqual({ input: 1.75, output: 14, cacheRead: 0.175, cacheWrite: 1.75 });
+    // No cached-input price: cache reads bill as input
+    expect(priceForModel("gpt-5.5-pro")).toEqual({ input: 30, output: 180, cacheRead: 30, cacheWrite: 30 });
+  });
+
+  it("keeps every table entry reachable and sane", () => {
+    for (const [id, price] of Object.entries(MODEL_PRICES)) {
+      expect(priceForModel(id)).toBe(price);
+      expect(price.cacheRead).toBeLessThanOrEqual(price.input);
+      expect(price.cacheWrite).toBeGreaterThanOrEqual(price.input);
+      expect(price.output).toBeGreaterThan(price.input);
+    }
   });
 
   it("estimates API-equivalent cost and reports unpriced models", () => {
@@ -162,5 +196,14 @@ describe("pricing", () => {
     // 4 + 2 + 2 + 1 = 9
     expect(r.costUsd).toBeCloseTo(9);
     expect(r.unpricedModels).toEqual(["mystery-model"]);
+  });
+
+  it("costs a Codex session's usage", () => {
+    const r = estimateCost({
+      "gpt-6.1-terra": { inputTokens: 1_000_000, cacheReadTokens: 10_000_000, cacheWriteTokens: 1_000_000, outputTokens: 100_000 },
+    });
+    // 1 + 0.5 + 1.25 + 0.5
+    expect(r.costUsd).toBeCloseTo(3.25);
+    expect(r.unpricedModels).toEqual([]);
   });
 });

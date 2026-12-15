@@ -193,10 +193,13 @@ async function readTranscript(file, only) {
 
 const CODEX_TOKEN_FIELDS = ["input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens"];
 
-/** Adds one Codex usage object (OpenAI counts cached input inside input_tokens) to per-model totals. */
+/**
+ * Adds one Codex usage object to per-model totals. OpenAI counts cache reads
+ * and cache writes inside input_tokens, so plain input is what's left.
+ */
 const addCodexUsage = (usage, model, tokens) => {
   const u = (usage[model.slice(0, 100)] ||= { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 });
-  u.inputTokens += Math.max(0, tokens.input_tokens - tokens.cached_input_tokens);
+  u.inputTokens += Math.max(0, tokens.input_tokens - tokens.cached_input_tokens - tokens.cache_write_input_tokens);
   u.cacheReadTokens += tokens.cached_input_tokens;
   u.cacheWriteTokens += tokens.cache_write_input_tokens;
   u.outputTokens += tokens.output_tokens;
