@@ -1,6 +1,6 @@
 import { billProject, effectiveRate, unionMs, BillingPolicy, BillableEntry } from "../engine";
 import { localDateKey, midnightsBetween, startOfLocalDay } from "../time";
-import { currentCost, estimateCost, MODEL_PRICES, priceForModel } from "../pricing";
+import { currentCost, estimateCost, MODEL_PRICES, PRICE_CHANGES, priceForModel } from "../pricing";
 
 const T0 = Date.UTC(2026, 2, 2, 9, 0, 0); // Mon 2026-03-02 09:00Z
 const at = (min: number) => new Date(T0 + min * 60_000);
@@ -144,6 +144,8 @@ describe("timezone helpers", () => {
 });
 
 describe("pricing", () => {
+  // Before any dated price change takes effect.
+  const TABLE_DATE = new Date("2026-12-15T00:00:00Z");
   it("resolves dated, suffixed and platform-prefixed model ids", () => {
     expect(priceForModel("claude-opus-5-5")).toEqual({ input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5, cacheWriteLong: 8 });
     expect(priceForModel("claude-sonnet-4-5-20250929")).toMatchObject({ input: 3 });
@@ -209,19 +211,34 @@ describe("pricing", () => {
     expect(priceForModel("gpt-5.4-flex")).toEqual({ input: 1.25, output: 7.5, cacheRead: 0.13, cacheWrite: 1.25, cacheWriteLong: 1.25 });
     expect(priceForModel("gpt-5.5-pro-flex")).toMatchObject({ input: 15, output: 90, cacheRead: 15 });
     expect(priceForModel("gpt-5.4-nano-flex")).toMatchObject({ input: 0.1, output: 0.625, cacheRead: 0.01 });
-    const ultra = priceForModel("gpt-6.2-sol-ultrafast")!;
+    const ultra = priceForModel("gpt-6.2-sol-ultrafast", TABLE_DATE)!;
     for (const [k, v] of Object.entries({ input: 6, output: 30, cacheRead: 0.3, cacheWrite: 7.5, cacheWriteLong: 15 })) {
       expect(ultra[k as keyof typeof ultra]).toBeCloseTo(v);
     }
     expect(priceForModel("gpt-6-astra-ultrafast")).toMatchObject({ input: 60, output: 300 });
   });
 
+  it("prices usage at the prices in force when it happened", () => {
+    // GPT-6.2 Ultrafast: 3x through 2027-02-28 Pacific time, 6x from then on
+    expect(priceForModel("gpt-6.2-sol-ultrafast", new Date("2027-03-01T07:59:59Z"))!.input).toBeCloseTo(6);
+    expect(priceForModel("gpt-6.2-sol-ultrafast", new Date("2027-03-01T08:00:00Z"))!.input).toBeCloseTo(12);
+    expect(priceForModel("us.openai.gpt-6.2-astra-2026-11-01-ultrafast", new Date("2027-04-01T00:00:00Z"))!.input).toBeCloseTo(48);
+    const usage = { "gpt-6.2-sol-ultrafast": { inputTokens: 1_000_000 } };
+    expect(estimateCost(usage, TABLE_DATE).costUsd).toBeCloseTo(6);
+    expect(currentCost(usage, 1, new Date("2027-03-02T00:00:00Z"))).toBeCloseTo(12);
+    // Each change prices a table entry, in date order
+    for (let i = 0; i < PRICE_CHANGES.length; i++) {
+      expect(MODEL_PRICES[PRICE_CHANGES[i].id]).toBeDefined();
+      if (i > 0) expect(PRICE_CHANGES[i].from.getTime()).toBeGreaterThanOrEqual(PRICE_CHANGES[i - 1].from.getTime());
+    }
+  });
+
   it("prices stored usage at today's table, else keeps the stored cost", () => {
-    expect(currentCost({ "claude-opus-5-5": { inputTokens: 1_000_000 } }, 99)).toBe(4);
-    expect(currentCost({ "mystery-model": { inputTokens: 1_000_000 } }, 99)).toBe(0);
-    expect(currentCost(null, 45)).toBe(45);
-    expect(currentCost([], 45)).toBe(45);
-    expect(currentCost(null, null)).toBeNull();
+    expect(currentCost({ "claude-opus-5-5": { inputTokens: 1_000_000 } }, 99, TABLE_DATE)).toBe(4);
+    expect(currentCost({ "mystery-model": { inputTokens: 1_000_000 } }, 99, TABLE_DATE)).toBe(0);
+    expect(currentCost(null, 45, TABLE_DATE)).toBe(45);
+    expect(currentCost([], 45, TABLE_DATE)).toBe(45);
+    expect(currentCost(null, null, TABLE_DATE)).toBeNull();
   });
 
   it("prices OpenAI cache writes by model generation", () => {
@@ -237,7 +254,7 @@ describe("pricing", () => {
 
   it("keeps every table entry reachable and sane", () => {
     for (const [id, price] of Object.entries(MODEL_PRICES)) {
-      expect(priceForModel(id)).toBe(price);
+      expect(priceForModel(id, TABLE_DATE)).toBe(price);
       expect(price.cacheRead).toBeLessThanOrEqual(price.input);
       expect(price.cacheWrite).toBeGreaterThanOrEqual(price.input);
       expect(price.cacheWriteLong).toBeGreaterThanOrEqual(price.cacheWrite);
