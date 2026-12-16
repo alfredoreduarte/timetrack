@@ -192,6 +192,8 @@ model Timer {
   stoppedAt          DateTime? @map("stopped_at")
   usage              Json? // per-model token counts reported by the agent
   costUsd            Float?    @map("cost_usd")
+  // PRICING_VERSION costUsd was computed with; another means re-price
+  costPricedAs       String?   @map("cost_priced_as")
   createdAt          DateTime  @default(now()) @map("created_at")
   updatedAt          DateTime  @updatedAt @map("updated_at")
 

@@ -180,8 +180,12 @@ const codexTiersOf = (model) => {
  * The usage key for a Codex model on a service tier: the model id plus
  * "-fast" (Codex's "priority"), "-flex", or the tier's own name, priced by
  * TimeTrack (an unknown tier stays unpriced rather than priced as Standard).
+ * Only on OpenAI's own API: other providers (Amazon Bedrock, Azure, local
+ * ones) have their own tier rules and prices, so their usage is keyed as
+ * Standard, a cost that can come out low but never high.
  */
-const codexTierKey = (model, tier) => {
+const codexTierKey = (model, tier, provider) => {
+  if (provider && provider !== "openai") return model;
   if (typeof tier !== "string" || !tier || tier === "default" || tier === "auto" || tier === "standard") return model;
   const id = tier === "fast" ? "priority" : tier;
   if (id !== "flex" && !codexTiersOf(model).has(id)) return model;
@@ -297,8 +301,9 @@ async function readCodexRollout(file, only) {
   let s = null;
   let model = null;
   // The thread's service tier: "priority" is Codex's Fast tier (the default
-  // on some models), "flex" its cheaper one.
+  // on some models), "flex" its cheaper one; and its model provider.
   let tier = null;
+  let provider = null;
   let previous = null;
   let recordsStarted = false;
   const fromRecords = {};
@@ -336,6 +341,7 @@ async function readCodexRollout(file, only) {
       } else if (o.type === "event_msg" && p.type === "thread_settings_applied") {
         const settings = typeof p.thread_settings === "object" && p.thread_settings !== null ? p.thread_settings : {};
         tier = typeof settings.service_tier === "string" ? settings.service_tier : null;
+        provider = typeof settings.model_provider_id === "string" ? settings.model_provider_id : null;
       } else if (o.type === "token_usage_record" && typeof p.usage === "object" && p.usage !== null) {
         recordsStarted = true;
         if (typeof p.response_id === "string" && p.response_id) {
@@ -343,7 +349,7 @@ async function readCodexRollout(file, only) {
           if (s.seen.has(key)) continue;
           s.seen.add(key);
         }
-        if (model) addCodexUsage(fromRecords, codexTierKey(model, tier), codexTokens(p.usage));
+        if (model) addCodexUsage(fromRecords, codexTierKey(model, tier, provider), codexTokens(p.usage));
       } else if (o.type === "event_msg" && p.type === "token_count") {
         const info = typeof p.info === "object" && p.info !== null ? p.info : {};
         if (typeof info.total_token_usage !== "object" || info.total_token_usage === null) continue;
@@ -354,7 +360,7 @@ async function readCodexRollout(file, only) {
           ? Object.fromEntries(CODEX_TOKEN_FIELDS.map((f) => [f, total[f] - previous[f]]))
           : (last ?? total);
         previous = total;
-        if (model && !recordsStarted) addCodexUsage(fromTotals, codexTierKey(model, tier), added);
+        if (model && !recordsStarted) addCodexUsage(fromTotals, codexTierKey(model, tier, provider), added);
       }
     }
   } catch {
