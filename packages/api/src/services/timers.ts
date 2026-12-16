@@ -11,7 +11,7 @@ import { resolveProjectAndTask } from "./ownership";
 import { cleanText, DESCRIPTION_MAX, hasBadChars, wellFormed } from "./text";
 import { assertAgentSlot, assertCanRunTimer } from "./limits";
 import { learnRepoMapping, resolveProjectForRepo } from "./repos";
-import { currentCost, estimateCost, TokenCounts } from "../billing/pricing";
+import { currentCost, estimateCost, PRICING_VERSION, TokenCounts } from "../billing/pricing";
 import { settleAwaitingNotes } from "./timerNotes";
 
 /** How far ahead of server time a client clock may be before we reject. */
@@ -76,6 +76,7 @@ const timerSelect = {
   stoppedAt: true,
   usage: true,
   costUsd: true,
+  costPricedAs: true,
   createdAt: true,
   updatedAt: true,
   projectId: true,
@@ -88,7 +89,7 @@ const timerSelect = {
 
 type TimerRow = Prisma.TimerGetPayload<{ select: typeof timerSelect }>;
 
-export type TimerView = Omit<TimerRow, "entries" | "_count"> & {
+export type TimerView = Omit<TimerRow, "entries" | "_count" | "costPricedAs"> & {
   currentEntry: EntryView | null;
   segmentCount: number;
   noteCount: number;
@@ -309,14 +310,14 @@ async function closeSegment(
 }
 
 const toView = (row: TimerRow, closedSeconds: number, now: Date): TimerView => {
-  const { entries, _count, ...rest } = row;
+  const { entries, _count, costPricedAs, ...rest } = row;
   const current = entries[0] ?? null;
   const runningSeconds = current
     ? Math.max(0, Math.floor((now.getTime() - current.startTime.getTime()) / 1000))
     : 0;
   return {
     ...rest,
-    costUsd: currentCost(rest.usage, rest.costUsd, rest.startedAt),
+    costUsd: currentCost({ ...rest, costPricedAs }),
     currentEntry: current,
     segmentCount: _count.entries,
     noteCount: _count.notes,
@@ -948,7 +949,7 @@ export async function recordTimerUsage(
     const { costUsd, unpricedModels } = estimateCost(next, timer.startedAt);
     await tx.timer.update({
       where: { id: timer.id },
-      data: { usage: next as Prisma.InputJsonValue, costUsd },
+      data: { usage: next as Prisma.InputJsonValue, costUsd, costPricedAs: PRICING_VERSION },
     });
     await recordAudit(tx, ctx, {
       entityType: "timer",

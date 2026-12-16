@@ -1,6 +1,7 @@
 import { prisma } from "../../utils/database";
 import { api, resetDb, createUser, createProject, disconnect } from "../../test/helpers";
-import { PRICING_AS_OF } from "../../billing/pricing";
+import { PRICING_AS_OF, PRICING_VERSION } from "../../billing/pricing";
+import { repriceRow, repriceStaleCosts } from "../../jobs/repriceCosts";
 
 beforeEach(resetDb);
 afterAll(disconnect);
@@ -47,7 +48,7 @@ describe("pricing review: costs follow today's price table", () => {
       .send({ usageVersion: 2, sessions: [{ sessionKey: "fable", agent: "claude_code", projectId: p.id, spans: [span], usage }] });
     const timer = await prisma.timer.findFirstOrThrow({ where: { sessionKey: "fable" } });
     // A cost stored under an older table (Fable 5.2 priced as Fable 5).
-    await prisma.timer.update({ where: { id: timer.id }, data: { costUsd: 82 } });
+    await prisma.timer.update({ where: { id: timer.id }, data: { costUsd: 82, costPricedAs: null } });
 
     // 1.6 + 12 + 8 + 20
     const view = await api().get(`/timers/${timer.id}`).set(auth);
@@ -67,7 +68,7 @@ describe("pricing review: costs follow today's price table", () => {
     await send("priced", "gpt-5.4");
     await send("unpriced", "gpt-5.1-codex-mini");
     // Stored before this table priced OpenAI models.
-    await prisma.timer.updateMany({ data: { costUsd: 0 } });
+    await prisma.timer.updateMany({ data: { costUsd: 0, costPricedAs: null } });
     const sheet = (await api().get(`/reports/timesheet?${RANGE}`).set(auth)).body.timesheet;
     expect(sheet.projects[0].costs.map((c: { costUsd: number }) => c.costUsd)).toEqual([2.5]);
   });
@@ -115,7 +116,41 @@ describe("pricing review: price changes apply from their date", () => {
     const csv = await api().get("/reports/timesheet?startDate=2026-03-01T00:00:00Z&endDate=2026-03-08T00:00:00Z&format=csv").set(auth);
     expect(csv.text).toContain(`API-equivalent list prices as of ${PRICING_AS_OF}`);
     // A session that started after the promotion ended: 6x
-    await prisma.timer.update({ where: { id: timer.id }, data: { startedAt: new Date("2027-03-02T00:00:00Z") } });
+    await prisma.timer.update({ where: { id: timer.id }, data: { startedAt: new Date("2027-03-02T00:00:00Z"), costPricedAs: null } });
     expect((await api().get(`/timers/${timer.id}`).set(auth)).body.timer.costUsd).toBeCloseTo(12);
+  });
+});
+
+describe("pricing review: stored costs follow the prices", () => {
+  it("stores the prices a cost was computed with, and reprices the rest once", async () => {
+    const { auth } = await createUser();
+    const usage = { "claude-sonnet-5-5": { cacheReadTokens: 10_000_000 } };
+    await api()
+      .post("/agent-sessions/import")
+      .set(auth)
+      .send({ usageVersion: 2, sessions: [{ sessionKey: "fresh", agent: "claude_code", spans: [span], usage }, { sessionKey: "stale", agent: "claude_code", spans: [span], usage }] });
+    const fresh = await prisma.timer.findFirstOrThrow({ where: { sessionKey: "fresh" } });
+    expect(fresh.costPricedAs).toBe(PRICING_VERSION);
+    expect(fresh.costUsd).toBeCloseTo(1); // $0.10 cache reads
+    // Stored under the old table (Sonnet 5.5 cache reads at $0.20)
+    await prisma.timer.updateMany({ where: { sessionKey: "stale" }, data: { costUsd: 2, costPricedAs: "2026-10-06:old" } });
+    expect(await repriceStaleCosts()).toBe(1);
+    const stale = await prisma.timer.findFirstOrThrow({ where: { sessionKey: "stale" } });
+    expect(stale.costUsd).toBeCloseTo(1);
+    expect(stale.costPricedAs).toBe(PRICING_VERSION);
+    expect(await repriceStaleCosts()).toBe(0);
+  });
+
+  it("doesn't overwrite a timer whose usage changed after the repricer read it", async () => {
+    const { auth } = await createUser();
+    const t = await api().post("/timers").set(auth).send({});
+    const id = t.body.timer.id;
+    await api().post(`/timers/${id}/usage`).set(auth).send({ usage: { "claude-opus-5-5": { inputTokens: 1_000_000 } } });
+    await prisma.timer.update({ where: { id }, data: { costPricedAs: null } });
+    const read = await prisma.timer.findUniqueOrThrow({ where: { id } });
+    // A usage report lands (bumping updated_at) between the read and the write.
+    await api().post(`/timers/${id}/usage`).set(auth).send({ usage: { "claude-opus-5-5": { inputTokens: 2_000_000 } } });
+    expect(await repriceRow(read)).toBe(0);
+    expect((await prisma.timer.findUniqueOrThrow({ where: { id } })).costUsd).toBeCloseTo(8);
   });
 });

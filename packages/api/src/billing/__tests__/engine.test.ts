@@ -1,6 +1,6 @@
 import { billProject, effectiveRate, unionMs, BillingPolicy, BillableEntry } from "../engine";
 import { localDateKey, midnightsBetween, startOfLocalDay } from "../time";
-import { currentCost, estimateCost, MODEL_PRICES, PRICE_CHANGES, priceForModel } from "../pricing";
+import { currentCost, estimateCost, MODEL_PRICES, PRICE_CHANGES, PRICING_VERSION, priceForModel } from "../pricing";
 
 const T0 = Date.UTC(2026, 2, 2, 9, 0, 0); // Mon 2026-03-02 09:00Z
 const at = (min: number) => new Date(T0 + min * 60_000);
@@ -150,6 +150,7 @@ describe("pricing", () => {
     expect(priceForModel("claude-opus-5-5")).toEqual({ input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5, cacheWriteLong: 8 });
     expect(priceForModel("claude-sonnet-4-5-20250929")).toMatchObject({ input: 3 });
     expect(priceForModel("claude-opus-4-6[1m]")).toMatchObject({ input: 5 });
+    expect(priceForModel("claude-opus-5-5[1m]-fast")).toBe(priceForModel("claude-opus-5-5-fast"));
     expect(priceForModel("anthropic.claude-haiku-4-5")).toMatchObject({ input: 1 });
     expect(priceForModel("us.anthropic.claude-sonnet-4-5-20250929-v1:0")).toMatchObject({ input: 3 });
     expect(priceForModel("claude-opus-4-5@20251101")).toMatchObject({ input: 5 });
@@ -225,7 +226,7 @@ describe("pricing", () => {
     expect(priceForModel("us.openai.gpt-6.2-astra-2026-11-01-ultrafast", new Date("2027-04-01T00:00:00Z"))!.input).toBeCloseTo(48);
     const usage = { "gpt-6.2-sol-ultrafast": { inputTokens: 1_000_000 } };
     expect(estimateCost(usage, TABLE_DATE).costUsd).toBeCloseTo(6);
-    expect(currentCost(usage, 1, new Date("2027-03-02T00:00:00Z"))).toBeCloseTo(12);
+    expect(currentCost({ usage, costUsd: 1, costPricedAs: null, startedAt: new Date("2027-03-02T00:00:00Z") })).toBeCloseTo(12);
     // Each change prices a table entry, in date order
     for (let i = 0; i < PRICE_CHANGES.length; i++) {
       expect(MODEL_PRICES[PRICE_CHANGES[i].id]).toBeDefined();
@@ -233,12 +234,17 @@ describe("pricing", () => {
     }
   });
 
-  it("prices stored usage at today's table, else keeps the stored cost", () => {
-    expect(currentCost({ "claude-opus-5-5": { inputTokens: 1_000_000 } }, 99, TABLE_DATE)).toBe(4);
-    expect(currentCost({ "mystery-model": { inputTokens: 1_000_000 } }, 99, TABLE_DATE)).toBe(0);
-    expect(currentCost(null, 45, TABLE_DATE)).toBe(45);
-    expect(currentCost([], 45, TABLE_DATE)).toBe(45);
-    expect(currentCost(null, null, TABLE_DATE)).toBeNull();
+  it("re-prices stored usage only when its cost was computed with other prices", () => {
+    const t = (usage: unknown, costUsd: number | null, costPricedAs: string | null) => ({ usage, costUsd, costPricedAs, startedAt: TABLE_DATE });
+    const opus = { "claude-opus-5-5": { inputTokens: 1_000_000 } };
+    expect(currentCost(t(opus, 99, null))).toBe(4);
+    expect(currentCost(t(opus, 99, "2026-10-06:old"))).toBe(4);
+    expect(currentCost(t(opus, 4, PRICING_VERSION))).toBe(4);
+    expect(currentCost(t({ "mystery-model": { inputTokens: 1_000_000 } }, 99, null))).toBe(0);
+    expect(currentCost(t(null, 45, null))).toBe(45);
+    expect(currentCost(t([], 45, null))).toBe(45);
+    expect(currentCost(t(null, null, null))).toBeNull();
+    expect(PRICING_VERSION).toMatch(/^\d{4}-\d{2}-\d{2}:[0-9a-f]{12}$/);
   });
 
   it("prices OpenAI cache writes by model generation", () => {

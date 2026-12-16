@@ -2,7 +2,7 @@ import { prisma } from "../utils/database";
 import { createError } from "../middleware/errorHandler";
 import { billProject, BillingPolicy, OverlapMode, unionMs, BillableEntry } from "../billing/engine";
 import { canonicalTimezone, localDateKey, startOfLocalDate } from "../billing/time";
-import { currentCost, PRICING_AS_OF } from "../billing/pricing";
+import { currentCost, PRICING_AS_OF, PRICING_VERSION } from "../billing/pricing";
 import { agentLabel } from "./agentEvents";
 import { getEntitlements, historyFloor, planLimitError } from "./entitlements";
 
@@ -60,15 +60,20 @@ type CostSegmentRow = {
  * line's length.
  */
 async function costSegmentsFor(userId: string, timerIds: string[], entryIds: string[], now: Date): Promise<CostSegmentRow[]> {
-  // Priced once per timer, from its usage (or its stored cost when it has none).
-  const timers = await prisma.$queryRaw<Array<{ id: string; usage: unknown; costUsd: number | null; startedAt: Date }>>`
-    SELECT t.id, t.usage, t.cost_usd AS "costUsd", t.started_at AS "startedAt"
+  // Once per timer: its stored cost, or (stored under other prices) its
+  // usage priced now; only then is the usage read.
+  const timers = await prisma.$queryRaw<
+    Array<{ id: string; usage: unknown; costUsd: number | null; costPricedAs: string | null; startedAt: Date }>
+  >`
+    SELECT t.id, t.cost_usd AS "costUsd", t.cost_priced_as AS "costPricedAs", t.started_at AS "startedAt",
+      CASE WHEN t.cost_priced_as IS DISTINCT FROM ${PRICING_VERSION} THEN t.usage END AS usage
     FROM timers t
     JOIN unnest(${timerIds}::text[]) AS s(id) ON s.id = t.id
-    WHERE t.user_id = ${userId} AND (t.cost_usd > 0 OR t.usage IS NOT NULL)`;
+    WHERE t.user_id = ${userId}
+      AND (t.cost_usd > 0 OR (t.usage IS NOT NULL AND t.cost_priced_as IS DISTINCT FROM ${PRICING_VERSION}))`;
   const costByTimer = new Map<string, number>();
   for (const t of timers) {
-    const cost = currentCost(t.usage, t.costUsd, t.startedAt) ?? 0;
+    const cost = currentCost(t) ?? 0;
     if (cost > 0) costByTimer.set(t.id, cost);
   }
   if (costByTimer.size === 0) return [];

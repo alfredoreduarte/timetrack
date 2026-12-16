@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 /**
  * API list prices (USD per million tokens) for the models coding agents run
  * on, Claude (Claude Code) and OpenAI (Codex), used to turn agent token usage
@@ -209,6 +211,16 @@ export const PRICE_CHANGES: ReadonlyArray<{ id: string; from: Date; price: Model
   { id: "gpt-6.2-sol-ultrafast", from: new Date("2027-03-01T08:00:00Z"), price: times(BASE_PRICES["gpt-6.2-sol"], 6) },
 ];
 
+/**
+ * Identifies the prices costs are computed with: stored costs from another
+ * version are re-priced (on read, and by jobs/repriceCosts). Changes with the
+ * table, PRICE_CHANGES or PRICING_AS_OF (bump it when how ids match changes).
+ */
+export const PRICING_VERSION = `${PRICING_AS_OF}:${createHash("sha256")
+  .update(JSON.stringify({ prices: MODEL_PRICES, changes: PRICE_CHANGES }))
+  .digest("hex")
+  .slice(0, 12)}`;
+
 /** The table's price for `key`, or the latest change of it in force at `at`. */
 const priceAt = (key: string, at: Date): ModelPrice => {
   let price = MODEL_PRICES[key];
@@ -232,8 +244,9 @@ export function priceForModel(model: string, at: Date = new Date()): ModelPrice 
   const id = model
     .trim()
     .toLowerCase()
-    // Claude Code's context-window tag: claude-opus-4-6[1m]
-    .replace(/\[.*\]$/, "")
+    // Claude Code's context-window tag, wherever it is: claude-opus-4-6[1m],
+    // claude-opus-5-5[1m]-fast
+    .replace(/\[[^\]]*\]/g, "")
     // Gateway prefixes (openai/gpt-5.4) and Bedrock's provider prefixes,
     // routed or not (anthropic.…, us.anthropic.…, us-gov.anthropic.…, openai.…)
     .replace(/^(?:openai|anthropic)\//, "")
@@ -288,11 +301,19 @@ export function estimateCost(usage: Record<string, TokenCounts> | null | undefin
 }
 
 /**
- * A timer's cost by the current table (PRICING_AS_OF), at the prices in
- * force when it started: from its stored usage when it has any, else the
- * cost stored with it.
+ * A timer's cost by the current prices (PRICING_VERSION), at the prices in
+ * force when it started: its stored cost when that was computed with them
+ * (or there's no usage to price), else priced from its usage.
  */
-export function currentCost(usage: unknown, storedCostUsd: number | null, startedAt: Date): number | null {
-  if (typeof usage !== "object" || usage === null || Array.isArray(usage)) return storedCostUsd;
-  return estimateCost(usage as Record<string, TokenCounts>, startedAt).costUsd;
+export function currentCost(t: {
+  usage: unknown;
+  costUsd: number | null;
+  costPricedAs: string | null;
+  startedAt: Date;
+}): number | null {
+  const { usage } = t;
+  if (t.costPricedAs === PRICING_VERSION || typeof usage !== "object" || usage === null || Array.isArray(usage)) {
+    return t.costUsd;
+  }
+  return estimateCost(usage as Record<string, TokenCounts>, t.startedAt).costUsd;
 }

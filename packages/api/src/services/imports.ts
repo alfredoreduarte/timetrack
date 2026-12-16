@@ -11,7 +11,7 @@ import { resolveProjectForRepo, repoLabel } from "./repos";
 import { cleanText, cutText } from "./text";
 import { cleanAgent, cleanSessionKey, cleanToken, FUTURE_SKEW_MS, validateUsage } from "./timers";
 import { agentLabel } from "./agentEvents";
-import { estimateCost } from "../billing/pricing";
+import { estimateCost, PRICING_VERSION } from "../billing/pricing";
 import { settleAwaitingNotes } from "./timerNotes";
 import { getEntitlements, historyFloor } from "./entitlements";
 
@@ -401,6 +401,7 @@ async function importOne(
         usage: (s.usage ?? undefined) as Prisma.InputJsonValue | undefined,
         // Like usage: a re-import without usage keeps the stored cost.
         costUsd: s.usage ? estimateCost(s.usage, startedAt).costUsd : undefined,
+        costPricedAs: s.usage ? PRICING_VERSION : undefined,
       };
       let timerId: string;
       let notesToReattach: string[] = [];
