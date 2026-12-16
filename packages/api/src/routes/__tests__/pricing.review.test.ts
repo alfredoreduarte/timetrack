@@ -1,5 +1,6 @@
 import { prisma } from "../../utils/database";
 import { api, resetDb, createUser, createProject, disconnect } from "../../test/helpers";
+import { PRICING_AS_OF } from "../../billing/pricing";
 
 beforeEach(resetDb);
 afterAll(disconnect);
@@ -94,5 +95,27 @@ describe("pricing review: importers learn the usage format", () => {
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ usageVersion: 2 });
     expect((await api().get("/agent-sessions/import")).status).toBe(401);
+  });
+});
+
+describe("pricing review: price changes apply from their date", () => {
+  it("prices a session by the prices in force when it started, and says which table on every format", async () => {
+    const { user, auth } = await createUser();
+    const p = await createProject(user.id, { name: "Acme", hourlyRate: 100, includeAiCosts: true });
+    const usage = { "gpt-6.2-sol-ultrafast": { inputTokens: 1_000_000 } };
+    await api()
+      .post("/agent-sessions/import")
+      .set(auth)
+      .send({ usageVersion: 2, sessions: [{ sessionKey: "ultra", agent: "codex", projectId: p.id, spans: [span], usage }] });
+    const timer = await prisma.timer.findFirstOrThrow({ where: { sessionKey: "ultra" } });
+    // Promotional 3x before 2027-03-01
+    expect((await api().get(`/timers/${timer.id}`).set(auth)).body.timer.costUsd).toBeCloseTo(6);
+    const md = await api().get("/reports/timesheet?startDate=2026-03-01T00:00:00Z&endDate=2026-03-08T00:00:00Z&format=markdown").set(auth);
+    expect(md.text).toContain(`API-equivalent list prices (as of ${PRICING_AS_OF})`);
+    const csv = await api().get("/reports/timesheet?startDate=2026-03-01T00:00:00Z&endDate=2026-03-08T00:00:00Z&format=csv").set(auth);
+    expect(csv.text).toContain(`API-equivalent list prices as of ${PRICING_AS_OF}`);
+    // A session that started after the promotion ended: 6x
+    await prisma.timer.update({ where: { id: timer.id }, data: { startedAt: new Date("2027-03-02T00:00:00Z") } });
+    expect((await api().get(`/timers/${timer.id}`).set(auth)).body.timer.costUsd).toBeCloseTo(12);
   });
 });

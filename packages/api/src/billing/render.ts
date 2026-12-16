@@ -110,7 +110,7 @@ export function timesheetToCsv(t: Timesheet, opts: { showAmounts?: boolean } = {
     if (showAmounts) {
       for (const c of p.costs) {
         rows.push(
-          [c.date, p.project?.name ?? "", `AI usage: ${c.description}`, "", "AI usage", "", "", "", "", "", c.billedUsd.toFixed(2), "USD"]
+          [c.date, p.project?.name ?? "", `AI usage: ${c.description}`, `API-equivalent list prices as of ${t.pricingAsOf}`, "AI usage", "", "", "", "", "", c.billedUsd.toFixed(2), "USD"]
             .map(csvCell)
             .join(",")
         );

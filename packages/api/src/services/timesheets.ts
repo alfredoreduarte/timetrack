@@ -61,14 +61,14 @@ type CostSegmentRow = {
  */
 async function costSegmentsFor(userId: string, timerIds: string[], entryIds: string[], now: Date): Promise<CostSegmentRow[]> {
   // Priced once per timer, from its usage (or its stored cost when it has none).
-  const timers = await prisma.$queryRaw<Array<{ id: string; usage: unknown; costUsd: number | null }>>`
-    SELECT t.id, t.usage, t.cost_usd AS "costUsd"
+  const timers = await prisma.$queryRaw<Array<{ id: string; usage: unknown; costUsd: number | null; startedAt: Date }>>`
+    SELECT t.id, t.usage, t.cost_usd AS "costUsd", t.started_at AS "startedAt"
     FROM timers t
     JOIN unnest(${timerIds}::text[]) AS s(id) ON s.id = t.id
     WHERE t.user_id = ${userId} AND (t.cost_usd > 0 OR t.usage IS NOT NULL)`;
   const costByTimer = new Map<string, number>();
   for (const t of timers) {
-    const cost = currentCost(t.usage, t.costUsd) ?? 0;
+    const cost = currentCost(t.usage, t.costUsd, t.startedAt) ?? 0;
     if (cost > 0) costByTimer.set(t.id, cost);
   }
   if (costByTimer.size === 0) return [];
@@ -275,7 +275,7 @@ function disclosureFor(p: ProjectTimesheet, policy: BillingPolicy, currency: str
   }
   if (policy.includeAiCosts && p.costs.length > 0) {
     const fee = policy.aiCostMarkupPercent > 0 ? ` plus a ${policy.aiCostMarkupPercent}% handling fee` : "";
-    lines.push(`AI usage is passed through at API-equivalent list prices${fee}.`);
+    lines.push(`AI usage is passed through at API-equivalent list prices (as of ${PRICING_AS_OF})${fee}.`);
     if (!p.totals.costsIncluded) {
       lines.push(`AI usage is priced in USD and is not included in the ${currency} total.`);
     }

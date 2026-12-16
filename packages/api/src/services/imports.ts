@@ -400,7 +400,7 @@ async function importOne(
         idleTimeoutSeconds,
         usage: (s.usage ?? undefined) as Prisma.InputJsonValue | undefined,
         // Like usage: a re-import without usage keeps the stored cost.
-        costUsd: s.usage ? estimateCost(s.usage).costUsd : undefined,
+        costUsd: s.usage ? estimateCost(s.usage, startedAt).costUsd : undefined,
       };
       let timerId: string;
       let notesToReattach: string[] = [];

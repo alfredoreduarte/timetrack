@@ -13,6 +13,11 @@
  *   default 30-minute rate (1.25x input) and 12-hour writes at 2.5x; earlier
  *   models charge nothing extra to write the cache.
  *
+ * Usage is priced when it's shown (see currentCost), at the prices in force
+ * when its session started: a correction of a wrong price edits the table
+ * (and so applies to all usage), a price change goes in PRICE_CHANGES with
+ * the date it takes effect (and so applies to usage from then on).
+ *
  * Usage arrives as totals per session, so prices that depend on a request's
  * prompt length (Claude Haiku 5.5 above 100K tokens, OpenAI's long context
  * above 272K) can't be applied: the base rate is used. Claude's fast mode
@@ -158,7 +163,7 @@ const TIER_FACTORS: Record<"-fast" | "-flex" | "-ultrafast", Record<string, numb
     "gpt-5.2": 0.5,
     "gpt-5.1": 0.5,
   },
-  // GPT-6.2's are promotional until 2027-02-28, then 6x.
+  // GPT-6.2's are promotional until 2027-02-28: see PRICE_CHANGES.
   "-ultrafast": {
     "gpt-6.2-astra": 3,
     "gpt-6.2-sol": 3,
@@ -197,6 +202,20 @@ export const MODEL_PRICES: Readonly<Record<string, ModelPrice>> = {
 
 const TIERS = Object.keys(TIER_FACTORS);
 
+/** Price changes with the moment they take effect, oldest first. */
+export const PRICE_CHANGES: ReadonlyArray<{ id: string; from: Date; price: ModelPrice }> = [
+  // OpenAI's GPT-6.2 Ultrafast promotion (3x) ends 2027-02-28, Pacific time.
+  { id: "gpt-6.2-astra-ultrafast", from: new Date("2027-03-01T08:00:00Z"), price: times(BASE_PRICES["gpt-6.2-astra"], 6) },
+  { id: "gpt-6.2-sol-ultrafast", from: new Date("2027-03-01T08:00:00Z"), price: times(BASE_PRICES["gpt-6.2-sol"], 6) },
+];
+
+/** The table's price for `key`, or the latest change of it in force at `at`. */
+const priceAt = (key: string, at: Date): ModelPrice => {
+  let price = MODEL_PRICES[key];
+  for (const c of PRICE_CHANGES) if (c.id === key && at.getTime() >= c.from.getTime()) price = c.price;
+  return price;
+};
+
 // What may follow a priced id and still name the same model at the same
 // price: an Anthropic or Vertex snapshot date (-20250929, @20250929), a
 // Bedrock version (-v1:0) or an OpenAI snapshot date (-2026-03-05). Anything
@@ -208,7 +227,8 @@ const KEYS = Object.keys(MODEL_PRICES).sort((a, b) => b.length - a.length);
 
 const keyFor = (id: string) => KEYS.find((k) => id.startsWith(k) && SNAPSHOT.test(id.slice(k.length)));
 
-export function priceForModel(model: string): ModelPrice | null {
+/** The price of `model` for usage at `at` (default: now). */
+export function priceForModel(model: string, at: Date = new Date()): ModelPrice | null {
   const id = model
     .trim()
     .toLowerCase()
@@ -219,7 +239,7 @@ export function priceForModel(model: string): ModelPrice | null {
     .replace(/^(?:openai|anthropic)\//, "")
     .replace(/^(?:[a-z]+(?:-[a-z]+)?\.)?(?:anthropic|openai)\./, "");
   const key = keyFor(id);
-  if (key) return MODEL_PRICES[key];
+  if (key) return priceAt(key, at);
   // A tier after a snapshot id (gpt-5.4-2026-03-05-fast): the tier's price
   // for the model it's a snapshot of.
   const tier = TIERS.find((t) => id.endsWith(t));
@@ -228,7 +248,8 @@ export function priceForModel(model: string): ModelPrice | null {
   // Fast usage of a model with no published fast price: its standard
   // price, understated rather than dropped. Other tiers can cost less than
   // standard, so they stay unpriced.
-  return MODEL_PRICES[`${base}${tier}`] ?? (tier === "-fast" ? MODEL_PRICES[base] : null);
+  if (MODEL_PRICES[`${base}${tier}`]) return priceAt(`${base}${tier}`, at);
+  return tier === "-fast" ? priceAt(base, at) : null;
 }
 
 export interface TokenCounts {
@@ -245,12 +266,12 @@ export interface CostEstimate {
   unpricedModels: string[];
 }
 
-/** Sums the API-equivalent cost of per-model token usage. */
-export function estimateCost(usage: Record<string, TokenCounts> | null | undefined): CostEstimate {
+/** Sums the API-equivalent cost of per-model token usage at `at` (default: now). */
+export function estimateCost(usage: Record<string, TokenCounts> | null | undefined, at: Date = new Date()): CostEstimate {
   let costUsd = 0;
   const unpricedModels: string[] = [];
   for (const [model, u] of Object.entries(usage ?? {})) {
-    const price = priceForModel(model);
+    const price = priceForModel(model, at);
     if (!price) {
       unpricedModels.push(model);
       continue;
@@ -267,11 +288,11 @@ export function estimateCost(usage: Record<string, TokenCounts> | null | undefin
 }
 
 /**
- * A timer's cost at today's prices: from its stored usage when it has any
- * (so a sheet labeled PRICING_AS_OF shows exactly those prices), else the
+ * A timer's cost by the current table (PRICING_AS_OF), at the prices in
+ * force when it started: from its stored usage when it has any, else the
  * cost stored with it.
  */
-export function currentCost(usage: unknown, storedCostUsd: number | null): number | null {
+export function currentCost(usage: unknown, storedCostUsd: number | null, startedAt: Date): number | null {
   if (typeof usage !== "object" || usage === null || Array.isArray(usage)) return storedCostUsd;
-  return estimateCost(usage as Record<string, TokenCounts>).costUsd;
+  return estimateCost(usage as Record<string, TokenCounts>, startedAt).costUsd;
 }

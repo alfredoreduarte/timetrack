@@ -316,7 +316,7 @@ const toView = (row: TimerRow, closedSeconds: number, now: Date): TimerView => {
     : 0;
   return {
     ...rest,
-    costUsd: currentCost(rest.usage, rest.costUsd),
+    costUsd: currentCost(rest.usage, rest.costUsd, rest.startedAt),
     currentEntry: current,
     segmentCount: _count.entries,
     noteCount: _count.notes,
@@ -945,7 +945,7 @@ export async function recordTimerUsage(
     if (Object.keys(next).length > MAX_MODELS_PER_TIMER) {
       throw createError(`At most ${MAX_MODELS_PER_TIMER} models per timer`, 400);
     }
-    const { costUsd, unpricedModels } = estimateCost(next);
+    const { costUsd, unpricedModels } = estimateCost(next, timer.startedAt);
     await tx.timer.update({
       where: { id: timer.id },
       data: { usage: next as Prisma.InputJsonValue, costUsd },

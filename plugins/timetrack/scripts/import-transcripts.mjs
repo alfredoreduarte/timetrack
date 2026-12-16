@@ -141,7 +141,10 @@ const stripCredentials = (remote) => remote.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^
 const fastKey = (model, fast) => (fast && !model.endsWith("-fast") ? `${model}-fast` : model);
 
 // The service tiers each model runs with, from Codex's own catalog cache.
-// Codex sends a thread's tier only to a model that lists it (Flex to any).
+// Codex sends a thread's tier only to a model whose catalog entry lists it
+// (Flex to any): the entry whose slug is the longest prefix of the model id,
+// else of the id without one "provider/" namespace; a model with no entry
+// runs at Standard.
 let codexCatalog;
 const codexTiersOf = (model) => {
   if (codexCatalog === undefined) {
@@ -150,15 +153,27 @@ const codexTiersOf = (model) => {
       const cache = JSON.parse(readFileSync(join(CODEX_HOME, "models_cache.json"), "utf8"));
       codexCatalog = new Map();
       for (const m of Array.isArray(cache.models) ? cache.models : []) {
-        if (m && typeof m.slug === "string" && Array.isArray(m.service_tiers)) {
-          codexCatalog.set(m.slug, new Set(m.service_tiers.map((t) => t && t.id)));
+        if (m && typeof m.slug === "string" && m.slug) {
+          const tiers = Array.isArray(m.service_tiers) ? m.service_tiers : [];
+          codexCatalog.set(m.slug, new Set(tiers.map((t) => t && t.id)));
         }
       }
     } catch {
-      // No cache (or one this version can't read): trust the thread's tier.
+      // No cache (or one this version can't read): no tier is known to
+      // apply, so none but Flex is priced (the cost can come out low, never
+      // high).
     }
   }
-  return codexCatalog ? codexCatalog.get(model) : undefined;
+  if (!codexCatalog) return new Set();
+  const byPrefix = (id) => {
+    let best = null;
+    for (const slug of codexCatalog.keys()) if (id.startsWith(slug) && (!best || slug.length > best.length)) best = slug;
+    return best === null ? null : codexCatalog.get(best);
+  };
+  const slash = model.indexOf("/");
+  const suffix = slash > 0 ? model.slice(slash + 1) : "";
+  const namespaced = slash > 0 && /^[A-Za-z0-9_-]+$/.test(model.slice(0, slash)) && suffix && !suffix.includes("/");
+  return byPrefix(model) ?? (namespaced ? byPrefix(suffix) : null) ?? new Set();
 };
 
 /**
@@ -169,8 +184,7 @@ const codexTiersOf = (model) => {
 const codexTierKey = (model, tier) => {
   if (typeof tier !== "string" || !tier || tier === "default" || tier === "auto" || tier === "standard") return model;
   const id = tier === "fast" ? "priority" : tier;
-  const listed = codexTiersOf(model);
-  if (id !== "flex" && listed && !listed.has(id)) return model;
+  if (id !== "flex" && !codexTiersOf(model).has(id)) return model;
   if (id === "priority") return fastKey(model, true);
   return /^[a-z][a-z0-9_]{0,19}$/.test(id) && !model.endsWith(`-${id}`) ? `${model}-${id}` : model;
 };
