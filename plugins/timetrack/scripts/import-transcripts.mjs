@@ -182,13 +182,16 @@ const codexTiersOf = (model) => {
  * TimeTrack (an unknown tier stays unpriced rather than priced as Standard).
  * Only on OpenAI's own API: other providers (Amazon Bedrock, Azure, local
  * ones) have their own tier rules and prices, so their usage is keyed as
- * Standard, a cost that can come out low but never high.
+ * Standard, a cost that can come out low but never high. Likewise a tier
+ * that costs more than Standard is trusted only in sessions whose client
+ * can't change one turn's tier (the rollout records only the thread's):
+ * Codex's own CLI and exec, and their subagents.
  */
-const codexTierKey = (model, tier, provider) => {
+const codexTierKey = (model, tier, provider, fixedTier) => {
   if (provider && provider !== "openai") return model;
   if (typeof tier !== "string" || !tier || tier === "default" || tier === "auto" || tier === "standard") return model;
   const id = tier === "fast" ? "priority" : tier;
-  if (id !== "flex" && !codexTiersOf(model).has(id)) return model;
+  if (id !== "flex" && (!fixedTier || !codexTiersOf(model).has(id))) return model;
   if (id === "priority") return fastKey(model, true);
   return /^[a-z][a-z0-9_]{0,19}$/.test(id) && !model.endsWith(`-${id}`) ? `${model}-${id}` : model;
 };
@@ -304,6 +307,8 @@ async function readCodexRollout(file, only) {
   // on some models), "flex" its cheaper one; and its model provider.
   let tier = null;
   let provider = null;
+  // Whether the session's client can't override one turn's tier.
+  let fixedTier = false;
   let previous = null;
   let recordsStarted = false;
   const fromRecords = {};
@@ -329,6 +334,8 @@ async function readCodexRollout(file, only) {
       if (!t) continue;
       s.times.push(t);
       if (o.type === "session_meta") {
+        const src = p.source;
+        fixedTier = src === "cli" || src === "exec" || (typeof src === "object" && src !== null && "subagent" in src);
         const git = typeof p.git === "object" && p.git !== null ? p.git : {};
         // The folder the session started in; its most recent branch and remote.
         if (typeof p.cwd === "string" && p.cwd && t < (s.cwdAt ?? Infinity)) [s.cwd, s.cwdAt] = [p.cwd, t];
@@ -349,7 +356,7 @@ async function readCodexRollout(file, only) {
           if (s.seen.has(key)) continue;
           s.seen.add(key);
         }
-        if (model) addCodexUsage(fromRecords, codexTierKey(model, tier, provider), codexTokens(p.usage));
+        if (model) addCodexUsage(fromRecords, codexTierKey(model, tier, provider, fixedTier), codexTokens(p.usage));
       } else if (o.type === "event_msg" && p.type === "token_count") {
         const info = typeof p.info === "object" && p.info !== null ? p.info : {};
         if (typeof info.total_token_usage !== "object" || info.total_token_usage === null) continue;
@@ -360,7 +367,7 @@ async function readCodexRollout(file, only) {
           ? Object.fromEntries(CODEX_TOKEN_FIELDS.map((f) => [f, total[f] - previous[f]]))
           : (last ?? total);
         previous = total;
-        if (model && !recordsStarted) addCodexUsage(fromTotals, codexTierKey(model, tier, provider), added);
+        if (model && !recordsStarted) addCodexUsage(fromTotals, codexTierKey(model, tier, provider, fixedTier), added);
       }
     }
   } catch {

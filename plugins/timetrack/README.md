@@ -130,7 +130,10 @@ tracked in TimeTrack another way (through the MCP tools or the API, by any
 agent, Claude Code included), so no time is billed twice; the importer says so
 when that happens, and `--include-tracked` imports the earlier sessions anyway.
 Imported Codex sessions carry their token usage, costed at OpenAI's API list
-prices (tokens of a model TimeTrack has no price for aren't counted). To remove
+prices (tokens of a model TimeTrack has no price for aren't counted), on the
+session's speed tier. Codex doesn't record a single turn that an SDK or IDE
+client runs on another tier, so their Fast sessions are priced as Standard, and
+a turn they run on Flex in a Standard session is priced as Standard. To remove
 it: delete `~/.codex/timetrack`, remove the entries that run
 `timetrack/track.sh` from `~/.codex/hooks.json`, run
 `codex mcp remove timetrack`, then start `codex` and run `/hooks` to trust

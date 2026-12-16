@@ -141,16 +141,26 @@ describe("pricing review: stored costs follow the prices", () => {
     expect(await repriceStaleCosts()).toBe(0);
   });
 
-  it("doesn't overwrite a timer whose usage changed after the repricer read it", async () => {
+  it("doesn't overwrite a timer that changed after the repricer read it", async () => {
     const { auth } = await createUser();
     const t = await api().post("/timers").set(auth).send({});
     const id = t.body.timer.id;
     await api().post(`/timers/${id}/usage`).set(auth).send({ usage: { "claude-opus-5-5": { inputTokens: 1_000_000 } } });
-    await prisma.timer.update({ where: { id }, data: { costPricedAs: null } });
+    await prisma.timer.update({ where: { id }, data: { costUsd: 99, costPricedAs: null } });
     const read = await prisma.timer.findUniqueOrThrow({ where: { id } });
-    // A usage report lands (bumping updated_at) between the read and the write.
-    await api().post(`/timers/${id}/usage`).set(auth).send({ usage: { "claude-opus-5-5": { inputTokens: 2_000_000 } } });
+    // An edit that leaves the cost stale lands between the read and the write:
+    // the row is left for the next run.
+    await prisma.timer.update({ where: { id }, data: { description: "renamed" } });
     expect(await repriceRow(read)).toBe(0);
-    expect((await prisma.timer.findUniqueOrThrow({ where: { id } })).costUsd).toBeCloseTo(8);
+    expect(await prisma.timer.findUniqueOrThrow({ where: { id } })).toMatchObject({ costUsd: 99, costPricedAs: null });
+    // A usage report meanwhile prices it itself.
+    const again = await prisma.timer.findUniqueOrThrow({ where: { id } });
+    await api().post(`/timers/${id}/usage`).set(auth).send({ usage: { "claude-opus-5-5": { inputTokens: 2_000_000 } } });
+    expect(await repriceRow(again)).toBe(0);
+    expect(await prisma.timer.findUniqueOrThrow({ where: { id } })).toMatchObject({ costUsd: 8, costPricedAs: PRICING_VERSION });
+    // Unchanged since read: written.
+    await prisma.timer.update({ where: { id }, data: { costUsd: 99, costPricedAs: null } });
+    expect(await repriceRow(await prisma.timer.findUniqueOrThrow({ where: { id } }))).toBe(1);
+    expect(await prisma.timer.findUniqueOrThrow({ where: { id } })).toMatchObject({ costUsd: 8, costPricedAs: PRICING_VERSION });
   });
 });
